@@ -1,5 +1,5 @@
 name = "testssl"
-container = "drwetter/testssl.sh:latest"
+container = "ghcr.io/testssl/testssl.sh:latest"
 description = """
 Runs testssl.sh against a single TLS endpoint. Provide target as a hostname, IP address, URL, or host:port value. The MCP response includes a bounded stdout/stderr preview plus artifact paths. Full stdout, stderr, a pretty JSON report, and an HTML report are stored under the run artifact directory. vulnerable_only narrows the full ~900s battery to just the vulnerability checks; sneaky and ids_friendly are testssl's own built-in network-evasion options.
 
