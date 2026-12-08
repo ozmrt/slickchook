@@ -1,5 +1,5 @@
 name = "httpx"
-container = "projectdiscovery/httpx:v1.9.0"
+container = "projectdiscovery/httpx:v1.13.1"
 description = "Runs the ProjectDiscovery HTTPX web probe (not the Python library) against one authorized target. tech_detect fingerprints the stack (Wappalyzer dataset) - use its result to steer follow-up plugin choices (e.g. feroxbuster's wordlist, whether graphqlcheck applies) rather than always taking generic defaults. httpx already randomizes its user-agent per request by default; threads/timeout/delay/rate_limit tune speed against footprint."
 fixed_args = ["-silent", "-disable-update-check"]
 
