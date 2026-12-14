@@ -51,7 +51,7 @@ timeout_seconds = 300
 cap_add = []
 ```
 
-The MCP `list_plugins` tool returns the manifest information. The MCP `run_plugin` tool accepts a plugin name and JSON object input. Only declared `arguments` and `options` are accepted.
+The MCP `list_plugins` tool returns a compact catalog (name, first-sentence summary, `timeout_seconds`, required inputs, secret status) so it stays small however many plugins are installed; `describe_plugin` returns one plugin's full manifest information. A description's first sentence is what clients see when choosing plugins, so make it say what the plugin does on its own. The MCP `run_plugin` tool accepts a plugin name and JSON object input. Only declared `arguments` and `options` are accepted.
 
 ### Wordlists
 
@@ -133,7 +133,7 @@ declares `SHODAN_API_KEY`/`VT_API_KEY`/`GH_TOKEN`/`BRAVE_API_KEY`/
 administrator who's already configured any of those for `shodan-host`/
 `shodan-search`, `virustotal-resolutions`, `github-code-search`,
 `brave-dork-search`, or `dehashed` gets that same credential available
-here too, with nothing extra to configure. `list_plugins`' `configured:
+here too, with nothing extra to configure. `list_plugins`' (and `describe_plugin`'s) `configured:
 true/false` per declared secret reflects this correctly per plugin,
 since it's the same underlying value looked up by the same name.
 

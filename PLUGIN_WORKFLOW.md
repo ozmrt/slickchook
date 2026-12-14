@@ -60,7 +60,8 @@ methodology by capability role ("a template-based vulnerability scanner,"
 "a WAF/CDN fingerprinting plugin"), never by hardcoding a specific plugin
 name. The reason is structural, not stylistic - the MCP client is meant
 to enumerate what's actually available and how to use it by calling
-`list_plugins` and reading each plugin's own manifest description, which
+`list_plugins` and `describe_plugin` and reading each plugin's own
+manifest description, which
 is always current by construction. A static prose reference to a named
 plugin in `SKILL.md` is a second copy of that information that can
 silently drift out of sync as plugins are added, renamed, or changed -
@@ -160,8 +161,9 @@ The real test target is:
 
 From that client, confirm:
 
-1. `list_plugins` shows the new/changed plugin, with the manifest's real
-   description and options rendering correctly - this is the client
+1. `list_plugins` shows the new/changed plugin with a sensible one-sentence
+   summary, and `describe_plugin` shows the manifest's real description
+   and options rendering correctly - this is the client
    discovering the plugin's capability directly from its own
    self-description, not from a separate written-down reference that
    could be stale.

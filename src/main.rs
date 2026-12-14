@@ -81,6 +81,11 @@ struct ListRunsByTargetRequest {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct DescribePluginRequest {
+    plugin: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 struct TargetRequest {
     target: String,
 }
@@ -292,13 +297,35 @@ impl ReconServer {
         Ok(serde_json::json!({"job_id": job_id, "status": "cancelled"}).to_string())
     }
 
-    #[tool(description = "List available recon plugins and their declared inputs")]
+    #[tool(
+        description = "List installed recon plugins as a compact catalog: each plugin's name, one-sentence summary, timeout_seconds, required inputs, and declared secrets with whether each is configured. Call describe_plugin for a plugin's full description, options, and arguments before running it."
+    )]
     async fn list_plugins(&self) -> Result<String, rmcp::ErrorData> {
-        let plugins = self
+        let catalog = self
             .plugin_manager
-            .list_plugins()
+            .plugin_catalog()
             .map_err(|error| rmcp::ErrorData::internal_error(error.to_string(), None))?;
-        serde_json::to_string_pretty(&plugins)
+        serde_json::to_string(&catalog)
+            .map_err(|error| rmcp::ErrorData::internal_error(error.to_string(), None))
+    }
+
+    #[tool(
+        description = "Get one plugin's full manifest: complete description (including any confirmation requirements, costs, and caveats), every declared option and argument with its own description and default, Docker policy, and declared secrets"
+    )]
+    async fn describe_plugin(
+        &self,
+        Parameters(request): Parameters<DescribePluginRequest>,
+    ) -> Result<String, rmcp::ErrorData> {
+        let info = self
+            .plugin_manager
+            .describe_plugin(&request.plugin)
+            .map_err(|error| {
+                rmcp::ErrorData::invalid_params(
+                    format!("{error}; call list_plugins for the installed plugin names"),
+                    None,
+                )
+            })?;
+        serde_json::to_string_pretty(&info)
             .map_err(|error| rmcp::ErrorData::internal_error(error.to_string(), None))
     }
 
@@ -574,6 +601,7 @@ mod tests {
 
         assert!(router.has_route("run_plugin"));
         assert!(router.has_route("list_plugins"));
+        assert!(router.has_route("describe_plugin"));
         assert!(router.has_route("health"));
         assert!(router.has_route("start_plugin"));
         assert!(router.has_route("plugin_status"));

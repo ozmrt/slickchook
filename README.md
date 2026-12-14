@@ -47,7 +47,8 @@ root — the basis of fetch-then-analyze pipelines (e.g. `screensanitize`,
 `osvscanner`).
 
 **MCP surface:** `run_plugin` (synchronous), `start_plugin` /
-`plugin_status` / `plugin_cancel` (asynchronous jobs), `list_plugins`,
+`plugin_status` / `plugin_cancel` (asynchronous jobs), `list_plugins`
+(compact catalog), `describe_plugin` (one plugin's full manifest),
 `health`, `list_runs_by_target` / `list_run_artifacts` / `read_artifact`
 (scoped artifact retrieval), `purge_runs_by_target` (deletes a target's
 recorded runs and artifacts).

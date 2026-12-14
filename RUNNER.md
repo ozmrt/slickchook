@@ -479,7 +479,7 @@ parent's environment by default), then `docker run --env NAME` (the bare
 variable name, no `=value`, so Docker reads it from the runner's own
 environment rather than argv) — and never appears in any argv, log line, or
 the `plugin_runs` history table, unlike a client-supplied input (see
-SECURITY_CONSIDERATIONS.md's SC-005). `list_plugins` reports
+SECURITY_CONSIDERATIONS.md's SC-005). `list_plugins` and `describe_plugin` report
 `configured: true/false` per declared secret so an MCP client can see
 upfront whether a plugin is usable, without the value itself ever being
 returned. A plugin with a missing *required* secret fails the run

@@ -231,7 +231,34 @@ pub struct PluginInfo {
     pub secrets: Vec<PluginSecretStatus>,
 }
 
-/// A declared secret's configuration status as reported by `list_plugins` —
+/// One plugin's entry in the `list_plugins` catalog: just enough to choose
+/// which plugins fill a role, kept small so the whole catalog fits in an MCP
+/// client's tool-result budget however many plugins are installed. The full
+/// manifest (complete description, every option and argument) comes from
+/// `describe_plugin`.
+#[derive(Clone, Debug, Serialize)]
+pub struct PluginCatalogEntry {
+    pub name: String,
+    /// The description's first sentence, capped at `SUMMARY_MAX_CHARS`.
+    pub summary: String,
+    pub timeout_seconds: u64,
+    /// Names of the declared arguments and options a run must supply.
+    pub required_inputs: Vec<String>,
+    pub secrets: Vec<PluginCatalogSecret>,
+}
+
+/// A declared secret's status in the catalog, without its description.
+#[derive(Clone, Debug, Serialize)]
+pub struct PluginCatalogSecret {
+    pub env_var: String,
+    pub required: bool,
+    pub configured: bool,
+}
+
+/// Upper bound on a catalog summary, in characters.
+pub const SUMMARY_MAX_CHARS: usize = 300;
+
+/// A declared secret's configuration status as reported by `describe_plugin` -
 /// never the value itself, only whether the server's own environment
 /// currently has it set.
 #[derive(Clone, Debug, Serialize)]
@@ -317,36 +344,24 @@ impl PluginManager {
         Ok(())
     }
 
-    pub fn list_plugins(&self) -> Result<Vec<PluginInfo>> {
+    /// The compact catalog served by the `list_plugins` MCP tool, sorted by
+    /// plugin name.
+    pub fn plugin_catalog(&self) -> Result<Vec<PluginCatalogEntry>> {
         let guard = self
             .plugins
             .read()
             .map_err(|_| anyhow!("plugin registry lock is poisoned"))?;
-        let mut plugins: Vec<_> = guard
+        let mut catalog: Vec<_> = guard
             .values()
-            .map(|plugin| PluginInfo {
-                name: plugin.manifest.name.clone(),
-                container: plugin.manifest.container.clone(),
-                description: plugin.manifest.description.clone(),
-                fixed_args: plugin.manifest.fixed_args.clone(),
-                docker: plugin.manifest.docker.clone(),
-                options: plugin.manifest.options.clone(),
-                arguments: plugin.manifest.arguments.clone(),
-                secrets: plugin
-                    .manifest
-                    .secrets
-                    .iter()
-                    .map(|secret| PluginSecretStatus {
-                        env_var: secret.env_var.clone(),
-                        description: secret.description.clone(),
-                        required: secret.required,
-                        configured: env::var_os(&secret.env_var).is_some(),
-                    })
-                    .collect(),
-            })
+            .map(|plugin| catalog_entry(&plugin.manifest))
             .collect();
-        plugins.sort_by(|left, right| left.name.cmp(&right.name));
-        Ok(plugins)
+        catalog.sort_by(|left, right| left.name.cmp(&right.name));
+        Ok(catalog)
+    }
+
+    /// One plugin's full manifest, served by the `describe_plugin` MCP tool.
+    pub fn describe_plugin(&self, plugin_name: &str) -> Result<PluginInfo> {
+        Ok(plugin_info(&self.plugin(plugin_name)?.manifest))
     }
 
     pub async fn run_plugin(&self, plugin_name: &str, input: Value) -> Result<PluginRunResult> {
@@ -1140,6 +1155,100 @@ fn diagnostic_preview(bytes: &[u8]) -> String {
     output_preview(text.as_bytes())
 }
 
+fn plugin_info(manifest: &PluginManifest) -> PluginInfo {
+    PluginInfo {
+        name: manifest.name.clone(),
+        container: manifest.container.clone(),
+        description: manifest.description.clone(),
+        fixed_args: manifest.fixed_args.clone(),
+        docker: manifest.docker.clone(),
+        options: manifest.options.clone(),
+        arguments: manifest.arguments.clone(),
+        secrets: manifest
+            .secrets
+            .iter()
+            .map(|secret| PluginSecretStatus {
+                env_var: secret.env_var.clone(),
+                description: secret.description.clone(),
+                required: secret.required,
+                configured: env::var_os(&secret.env_var).is_some(),
+            })
+            .collect(),
+    }
+}
+
+fn catalog_entry(manifest: &PluginManifest) -> PluginCatalogEntry {
+    PluginCatalogEntry {
+        name: manifest.name.clone(),
+        summary: summarize_description(&manifest.description),
+        timeout_seconds: manifest.docker.timeout_seconds,
+        required_inputs: manifest
+            .arguments
+            .iter()
+            .filter(|argument| argument.required)
+            .map(|argument| argument.name.clone())
+            .chain(
+                manifest
+                    .options
+                    .iter()
+                    .filter(|option| option.required)
+                    .map(|option| option.name.clone()),
+            )
+            .collect(),
+        secrets: manifest
+            .secrets
+            .iter()
+            .map(|secret| PluginCatalogSecret {
+                env_var: secret.env_var.clone(),
+                required: secret.required,
+                configured: env::var_os(&secret.env_var).is_some(),
+            })
+            .collect(),
+    }
+}
+
+/// The first sentence of a manifest description, whitespace-collapsed and
+/// capped at `SUMMARY_MAX_CHARS` (cut at a word boundary, marked with `…`).
+/// A sentence ends at a `.` followed by the end of the text, or by a space
+/// and then an uppercase letter or opening quote/paren/backtick - so
+/// lowercase continuations (`-passive`, `tech_detect`) and common
+/// abbreviations (`e.g.`, `etc.`) don't end it early.
+fn summarize_description(description: &str) -> String {
+    const ABBREVIATIONS: &[&str] = &["e.g", "i.e", "etc", "vs", "approx", "incl", "cf"];
+    let text = description.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut sentence_end = text.len();
+    for (index, _) in text.match_indices('.') {
+        let rest = &text[index + 1..];
+        if !rest.is_empty() && !rest.starts_with(' ') {
+            continue;
+        }
+        let word = text[..index]
+            .rsplit(' ')
+            .next()
+            .unwrap_or("")
+            .trim_start_matches('(')
+            .to_ascii_lowercase();
+        if ABBREVIATIONS.contains(&word.as_str()) {
+            continue;
+        }
+        let next = rest.trim_start().chars().next();
+        if next.is_none_or(|c| c.is_uppercase() || "(`\"'".contains(c)) {
+            sentence_end = index + 1;
+            break;
+        }
+    }
+    let sentence = &text[..sentence_end];
+    if sentence.chars().count() <= SUMMARY_MAX_CHARS {
+        return sentence.to_string();
+    }
+    let capped: String = sentence.chars().take(SUMMARY_MAX_CHARS).collect();
+    let cut = capped.rfind(' ').unwrap_or(capped.len());
+    format!(
+        "{}…",
+        capped[..cut].trim_end_matches([',', ';', ':', '-', ' '])
+    )
+}
+
 /// Writes `bytes` to a brand-new file at `path` - `stdout.txt`/`stderr.txt`
 /// always land in a just-created, freshly-UUID'd artifact directory, so
 /// there is never a legitimate reason for anything to already exist there.
@@ -1448,6 +1557,68 @@ mod tests {
             plugins.get("subfinder").unwrap().manifest.container,
             "projectdiscovery/subfinder:v2.14.0"
         );
+    }
+
+    #[test]
+    fn summary_is_the_first_sentence() {
+        assert_eq!(
+            summarize_description(
+                "Runs testssl.sh against a single TLS endpoint. More detail follows."
+            ),
+            "Runs testssl.sh against a single TLS endpoint."
+        );
+        assert_eq!(
+            summarize_description("No trailing period"),
+            "No trailing period"
+        );
+        assert_eq!(summarize_description("Ends here."), "Ends here.");
+    }
+
+    #[test]
+    fn summary_skips_abbreviations_and_lowercase_continuations() {
+        assert_eq!(
+            summarize_description(
+                "Sends one request (e.g. GET, POST, etc. too) to a URL. -passive is lowercase. Next."
+            ),
+            "Sends one request (e.g. GET, POST, etc. too) to a URL. -passive is lowercase."
+        );
+        assert_eq!(
+            summarize_description("Collapses\n   whitespace   runs. Second."),
+            "Collapses whitespace runs."
+        );
+    }
+
+    #[test]
+    fn summary_is_capped_at_a_word_boundary() {
+        let long = format!("{} end.", "word ".repeat(200));
+        let summary = summarize_description(&long);
+        assert!(summary.ends_with('…'));
+        assert!(summary.chars().count() <= SUMMARY_MAX_CHARS + 1);
+        assert!(summary.trim_end_matches('…').ends_with("word"));
+        // Multi-byte text must not be split mid-character.
+        let accented = "é".repeat(SUMMARY_MAX_CHARS * 2);
+        assert!(summarize_description(&accented).chars().count() <= SUMMARY_MAX_CHARS + 1);
+    }
+
+    /// The whole catalog for the repo's real plugin set must stay a small
+    /// fraction of a typical MCP client's tool-result budget (Claude Code's
+    /// default is 25,000 tokens); the old full-manifest listing was ~50,000.
+    #[test]
+    fn catalog_of_repo_plugins_stays_small() {
+        let plugins = scan_plugins(Path::new("plugins")).unwrap();
+        let catalog: Vec<_> = plugins
+            .values()
+            .map(|plugin| catalog_entry(&plugin.manifest))
+            .collect();
+        let json = serde_json::to_string(&catalog).unwrap();
+        let per_plugin = json.len() / catalog.len();
+        assert!(
+            per_plugin <= 600,
+            "catalog averages {per_plugin} bytes per plugin"
+        );
+        let nmap = catalog.iter().find(|entry| entry.name == "nmap").unwrap();
+        assert!(nmap.summary.starts_with("Runs a bounded Nmap scan"));
+        assert_eq!(nmap.required_inputs, ["target"]);
     }
 
     #[test]
