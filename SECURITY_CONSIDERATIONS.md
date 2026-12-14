@@ -1021,6 +1021,36 @@ administrator; there is deliberately no MCP tool for it. If size becomes a
 concern, add time-based retention (deleting by `started_at`) as an explicit
 operator task rather than automatic pruning.
 
+### SC-026: Target-controlled plugin output could forge service journal entries
+
+Status: Resolved, 2026-12-14 (0.4.5; see `changelog/2026-12-14.md`, log
+escaping entry)  
+Severity: Medium (audit integrity)  
+Trust boundary: scanned targets and plugin containers (untrusted) writing
+into the service journal, which operators and the tool-call audit log
+(SC-025) rely on as a trustworthy record.
+
+When a run failed or wrote to stderr, the daemon logged the runner's
+stdout and stderr (up to 64 KiB each) with Display formatting. That output
+routinely carries text a target controls: TLS and service banners, HTTP
+responses, page content. Each line of it became a separate journal entry
+under the `slickchook` identifier, so a hostile target could make a
+scanner print lines indistinguishable from genuine ones, such as a fake
+`tool call tool="purge_runs_by_target"` audit line or a fake warning.
+Seen in production: testssl's multi-line banner appeared as separate
+journal entries. The same applied, more narrowly, to artifact paths
+(`artifact read`), the plugin name, and `docker kill` stderr.
+
+Fixed: these fields are now logged with Debug formatting, which escapes
+newlines, carriage returns and other control characters, so each event is
+exactly one journal entry. Runner output in the journal is capped at 4,096
+characters (under journald's default 48 KiB line limit); the full output
+stays in the run's artifacts. The tool-call audit line (SC-025) already
+escapes every field. A test asserts that a hostile banner containing a
+newline, a fake log line, `\r` and an escape sequence produces no raw
+control characters, and an end-to-end run confirmed a 4-line runner
+stderr now lands as a single journal entry.
+
 ## Reporting and maintenance
 
 For every new concern, assign an `SC-NNN` identifier, record its status and
