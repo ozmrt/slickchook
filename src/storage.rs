@@ -224,13 +224,22 @@ async fn apply_migrations(client: &mut Client) -> Result<(), tokio_postgres::Err
     transaction
         .execute("SELECT pg_advisory_xact_lock($1)", &[&SCHEMA_LOCK_KEY])
         .await?;
-    transaction
-        .batch_execute(
-            "CREATE TABLE IF NOT EXISTS schema_migrations (\
-                version INTEGER PRIMARY KEY, \
-                applied_at TIMESTAMPTZ NOT NULL DEFAULT now())",
-        )
-        .await?;
+    // Created only when missing, rather than with CREATE TABLE IF NOT
+    // EXISTS, which makes PostgreSQL send an "already exists, skipping"
+    // NOTICE that the driver logs on every start. Race-free under the lock.
+    let tracked: bool = transaction
+        .query_one("SELECT to_regclass('schema_migrations') IS NOT NULL", &[])
+        .await?
+        .get(0);
+    if !tracked {
+        transaction
+            .batch_execute(
+                "CREATE TABLE schema_migrations (\
+                    version INTEGER PRIMARY KEY, \
+                    applied_at TIMESTAMPTZ NOT NULL DEFAULT now())",
+            )
+            .await?;
+    }
     let applied: Vec<i32> = transaction
         .query("SELECT version FROM schema_migrations", &[])
         .await?
