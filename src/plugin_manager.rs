@@ -1365,7 +1365,7 @@ mod tests {
         let plugins = scan_plugins(Path::new("plugins")).unwrap();
         let plugin = plugins.get("testssl").unwrap();
 
-        assert_eq!(plugin.manifest.container, "drwetter/testssl.sh:latest");
+        assert_eq!(plugin.manifest.container, "ghcr.io/testssl/testssl.sh:latest");
         assert_eq!(plugin.manifest.docker.network, "bridge");
         assert!(
             plugin
@@ -1421,7 +1421,7 @@ mod tests {
         assert!(nuclei.manifest.docker.cap_add.is_empty());
 
         let httpx = plugins.get("httpx").unwrap();
-        assert_eq!(httpx.manifest.container, "projectdiscovery/httpx:v1.9.0");
+        assert_eq!(httpx.manifest.container, "projectdiscovery/httpx:v1.13.1");
         assert!(httpx.manifest.docker.cap_add.is_empty());
 
         for name in ["medusa", "feroxbuster", "waymore", "subfinder"] {
