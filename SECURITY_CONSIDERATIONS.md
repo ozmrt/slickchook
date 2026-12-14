@@ -266,9 +266,11 @@ size — there is no per-caller authentication or authorization anywhere in
 Slickchook yet, so this is not a new exposure relative to `run_plugin`, but it
 does make it far easier to browse everything at once rather than only what a
 single `run_plugin` call itself returned. `read_artifact` labels returned
-content as untrusted report data and logs each read via `tracing`, but that
-audit trail has no caller/subject identity to attach, only what was read and
-when. Do not expose this server to untrusted or multi-tenant callers until the
+content as untrusted report data and logs each read via `tracing`. Since
+2026-12-14 every tool call is also audited in the journal and the
+`mcp_tool_calls` table (RUNNER.md "Auditing tool calls") with its
+`Mcp-Session-Id` and the client name the client reported, but neither is an
+authenticated identity: any caller can claim any client name. Do not expose this server to untrusted or multi-tenant callers until the
 OAuth 2.1 work in `ROADMAP.md` lands and these tools are gated by it.
 
 ### SC-013: PostgreSQL connection TLS is opt-in, not default
@@ -985,6 +987,30 @@ database holding one cancelled row. Fixed in 0.4.3:
 
 See `changelog/2026-12-14.md` (schema migration tracking entry). The live
 `plugin_cancel` → `docker ps` check above is still outstanding.
+
+### SC-025: The tool-call audit log keeps targets indefinitely
+
+Status: Accepted  
+Severity: Low (data retention)
+
+Every MCP tool call is recorded in the `mcp_tool_calls` table (RUNNER.md
+"Auditing tool calls"), including the target it named, and rows are never
+pruned or removed by `purge_runs_by_target`. That is deliberate: an audit
+log a caller can erase is not an audit log, and a purge must itself stay
+on record. The consequence is that a target's name (and the fact that it
+was scanned, read, or purged) outlives a purge of its runs and artifacts.
+
+Current controls: only identifiers are recorded (tool, plugin, target, run
+and job ids, artifact path, error message), never other input values, so
+credentials passed as plugin inputs (SC-005) are not copied into this
+permanent table; their only copy stays in `plugin_runs.input_json`, which
+a purge does delete. Error messages are capped at 1000 characters.
+
+Residual risk and options: if an engagement requires removing every trace
+of a target, delete its `mcp_tool_calls` rows directly in PostgreSQL as an
+administrator; there is deliberately no MCP tool for it. If size becomes a
+concern, add time-based retention (deleting by `started_at`) as an explicit
+operator task rather than automatic pruning.
 
 ## Reporting and maintenance
 

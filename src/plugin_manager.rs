@@ -297,6 +297,27 @@ pub struct PluginRunResult {
 impl PluginManager {
     /// Resolve a completed run's staged input directory without accepting an
     /// arbitrary filesystem path from an MCP caller.
+    /// Records the start of an MCP tool call in `mcp_tool_calls`; see
+    /// `PostgresStore::start_tool_call`.
+    pub async fn start_tool_call(&self, audit: &crate::audit::ToolCallAudit) -> Result<i64> {
+        self.store.start_tool_call(audit).await
+    }
+
+    /// Records the end of an MCP tool call; see
+    /// `PostgresStore::finish_tool_call`.
+    pub async fn finish_tool_call(
+        &self,
+        call_id: i64,
+        audit: &crate::audit::ToolCallAudit,
+        outcome: &str,
+        error: Option<&str>,
+        duration_ms: i64,
+    ) -> Result<()> {
+        self.store
+            .finish_tool_call(call_id, audit, outcome, error, duration_ms)
+            .await
+    }
+
     pub async fn resolve_input_run(&self, run_id: &str) -> Result<PathBuf> {
         self.store.resolve_completed_input(run_id).await
     }

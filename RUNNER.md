@@ -450,6 +450,43 @@ output — override only for an unusually output-heavy deployment:
 See `SECURITY_CONSIDERATIONS.md`'s SC-021 for the full reasoning (target-influenced
 output volume as a host-availability risk, not a containment bypass).
 
+## Auditing tool calls
+
+Every MCP tool call is recorded twice, whatever the tool and whether or
+not it succeeds:
+
+- **Journal:** one INFO line per call, logged when the call ends:
+
+  ```bash
+  sudo journalctl -u slickchook.service --grep 'tool call'
+  ```
+
+- **PostgreSQL:** one row in `mcp_tool_calls`, inserted with outcome
+  `running` when the call starts and completed when it ends, so a call cut
+  short by a crash or restart still leaves a `running` row:
+
+  ```sql
+  SELECT started_at, tool, outcome, duration_ms, client_name, session_id,
+         plugin, target, run_id, job_id, artifact_path, error
+  FROM mcp_tool_calls ORDER BY call_id DESC LIMIT 50;
+  ```
+
+Each record holds the tool, outcome (`ok`/`error`, with the error message),
+duration, the `Mcp-Session-Id`, the client name and version the client
+reported at `initialize`, and the identifiers the call named or created:
+plugin, target, run id, job id, artifact path. It never holds other input
+values: a plugin's full input stays only in `plugin_runs.input_json`,
+because inputs can contain credentials (SC-005). The client name is
+self-reported, not authenticated (SC-012).
+
+Rows are never pruned automatically, and `purge_runs_by_target`
+deliberately leaves them in place, so a purge stays on record (including
+which target it purged). If the table ever needs trimming, delete by
+`started_at` directly in PostgreSQL. If writing a row fails (for example,
+the database is briefly unreachable), the call still completes, the
+journal line still records it, and a `failed to record tool call` warning
+is logged.
+
 ## Configuring plugin API keys and secrets
 
 Some plugins need a persistent credential for an external service they call
