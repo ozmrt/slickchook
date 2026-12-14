@@ -593,4 +593,4 @@ Manifest validation rejects any capability beyond the two RUNNER.md
 documents (default none, or `NET_RAW` for tools that genuinely need raw
 sockets). Do not use Docker `--privileged` for plugins.
 
-The included `testssl` plugin runs `drwetter/testssl.sh:latest` with `bridge` networking and writes `result.json` and `report.html` into the run artifact directory.
+The included `testssl` plugin runs `ghcr.io/testssl/testssl.sh:latest` (the project's official registry; the old `drwetter/testssl.sh` Docker Hub image no longer publishes a `latest` tag) with `bridge` networking and writes `result.json` and `report.html` into the run artifact directory.
