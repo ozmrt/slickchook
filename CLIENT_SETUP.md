@@ -69,26 +69,55 @@ is deleted to force reissuance — re-pin if that ever happens.
 ## 3. Point the client at the MCP endpoint
 
 ```
-https://slickchook:8443/sse
+https://slickchook:8443/mcp
 ```
 
-This is an SSE transport: the client opens that URL as a long-lived event
-stream, which the server responds to with a session endpoint; JSON-RPC
-requests (`initialize`, then `tools/call` for each tool) are POSTed to
-that session endpoint, and responses stream back over the original SSE
-connection rather than as each POST's own response body (see
-`ARCHITECTURE.md`'s client-connection diagram for the full picture — this
-is what makes a long-running plugin call return its final result
-asynchronously rather than blocking the request that started it).
+This is MCP's **Streamable HTTP** transport (the client may call it
+"HTTP" or "streamable-http"; it is not the older, deprecated SSE
+transport, which Slickchook no longer serves - an old `/sse` URL now
+returns 404). Every JSON-RPC message (`initialize`, then `tools/call` for
+each tool) is a POST to that one URL, and its response comes back on that
+same POST - as a JSON body, or as a short event stream when the server has
+more than one message to send. The session is carried by the
+`Mcp-Session-Id` header the server returns from `initialize`; see
+`ARCHITECTURE.md`'s client-connection diagram.
 
-To sanity-check the endpoint independent of any particular client:
+For Claude Code specifically:
 
 ```bash
-curl -N -k --resolve slickchook:8443:<server-ip> https://slickchook:8443/sse
+NODE_EXTRA_CA_CERTS=/path/to/slickchook.crt \
+  claude mcp add --transport http slickchook https://slickchook:8443/mcp
 ```
 
-(drop `-k` once the certificate is actually pinned rather than just
-skipped — this is a smoke test, not how a real client should connect.)
+`NODE_EXTRA_CA_CERTS` must also be set in the environment `claude` itself
+runs in, not only for the `add` command. It extends Node's trust only for
+processes started with it, not the system trust store - in line with
+section 2, but still broader than a single connection, so run it only for
+the client that pairs with this instance. A client registered before this
+transport change (`--transport sse` and a `/sse` URL) must be removed and
+re-added this way.
+
+A long-running synchronous `run_plugin` call keeps its POST open until the
+plugin finishes; the server sends periodic keep-alive pings on it, so it
+doesn't time out at the proxy. For anything longer than about a minute,
+`start_plugin` / `plugin_status` is still the better choice (see
+`SKILL.md` §1). A job started with `start_plugin` can be polled from any
+later session, including after a reconnect - though not across a
+restart of the `slickchook` service, which clears in-memory job state.
+
+To sanity-check the endpoint independent of any particular client, using
+the pinned certificate from section 2:
+
+```bash
+MCP_URL=https://slickchook:8443/mcp \
+MCP_CURL_OPTS="--cacert ./slickchook.crt --resolve slickchook:8443:<server-ip>" \
+  scripts/test-mcp-live.sh --human
+```
+
+It runs `initialize`, `tools/list`, and `list_plugins` and prints each
+response (`scripts/mcp-client.sh` documents the variables). A
+`403 Forbidden` mentioning `Origin` means the client sent a browser
+`Origin` header, which the server rejects by design.
 
 ## 4. Load `SKILL.md` into the client's context
 
@@ -119,9 +148,11 @@ own.
 
 After any `slickchook-plugin install` on the server (a new plugin, or a
 changed manifest/Dockerfile for an existing one), the client needs a
-**fresh MCP session** to pick it up: disconnect and reconnect (a new
-`/sse` connection, followed by a fresh `initialize` and `tools/list`),
-rather than continuing to use the one already open. There's no partial-
+**fresh MCP session** to pick it up: disconnect and reconnect (a fresh
+`initialize` and `tools/list`), rather than continuing to use the one
+already open. Restarting the `slickchook` service (which any plugin install
+does) also ends every existing session, since sessions are held in memory;
+a client must re-initialize afterward either way. There's no partial-
 refresh option — it's a full reconnect or nothing.
 
 ## 6. Common tasks once connected

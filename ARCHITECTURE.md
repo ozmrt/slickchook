@@ -31,7 +31,7 @@ container a plugin actually runs in.
   : PRIVILEGE BOUNDARY: unprivileged "slickchook" service account            :
   :                                                                          :
   :   slickchook daemon                                                     :
-  :      - terminates the MCP/SSE session from Caddy                        :
+  :      - serves the MCP Streamable HTTP endpoint behind Caddy             :
   :      - holds no docker-group membership, no socket access itself        :
   :      - on each plugin call, execs slickchook-runner as a subprocess     :
   . . . . . . . . . . . . . . . . . . . |. . . . . . . . . . . . . . . . . . .
@@ -76,11 +76,10 @@ container a plugin actually runs in.
 
 ## Client AI container to slickchook MCP interface
 
-How an MCP client actually establishes and uses its connection: an SSE
-event stream for the session, JSON-RPC calls tagged to it, and responses
-(including from long-running plugin invocations) streaming back
-asynchronously over that same channel rather than as a call's own response
-body.
+How an MCP client actually establishes and uses its connection: MCP's
+Streamable HTTP transport, where every JSON-RPC message is a POST to one
+endpoint (`/mcp`) and its response comes back on that same POST, with the
+session carried in an `Mcp-Session-Id` header.
 
 ```
 ================================================================================
@@ -98,17 +97,17 @@ body.
      - has no direct network path to Docker, the plugin containers, or
        Postgres - the MCP interface is the ENTIRE surface it can reach
      |
-     |  (1) GET /sse         -- opens a long-lived SSE event stream,
-     |                           server assigns this connection a session id
+     |  (1) POST /mcp initialize   -- server answers on the same POST and
+     |                                 returns an Mcp-Session-Id header
      |
-     |  (2) POST JSON-RPC    -- tools/list, then tools/call for each
-     |                           invocation, tagged with that session id
+     |  (2) POST /mcp tools/list, tools/call ...  -- each sent with that
+     |      Mcp-Session-Id; each response comes back on its own POST (a
+     |      JSON body, or a short event stream with keep-alive pings while a
+     |      synchronous run_plugin is still working)
      |
-     |  (3) responses stream back asynchronously over the SAME SSE
-     |      connection opened in (1), not as the POST's own response body -
-     |      this is why a long-running plugin (start_plugin) can return
-     |      immediately while its eventual result arrives later on the
-     |      same stream
+     |  (3) long work: start_plugin returns a job_id immediately; the
+     |      client polls plugin_status (from this or any later session)
+     |      until the job completes
      v
 ================================================================================
  NETWORK BOUNDARY  (TLS - the client container is only ever a network peer,
@@ -122,11 +121,12 @@ body.
 ================================================================================
 
   Caddy (front-end, :8443)
-     - terminates TLS, reverse-proxies the SSE + JSON-RPC traffic through
+     - terminates TLS, reverse-proxies /mcp traffic through, rewriting
+       Host to the loopback upstream (the daemon rejects any other Host)
      - this is the ONLY externally-reachable port on the host
      |
      v
-  slickchook daemon (MCP server, SSE transport)
+  slickchook daemon (MCP server, Streamable HTTP transport, 127.0.0.1)
      - maps each JSON-RPC tool call onto the matching internal method
        (plugin_manager::run_plugin, ::start_plugin, ::read_artifact, ...)
      - this is the same "unprivileged service account" tier from the
