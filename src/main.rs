@@ -120,6 +120,22 @@ struct JobState {
     run_id: Option<String>,
 }
 
+impl JobState {
+    /// Marks a still-running job cancelled and returns `true`; a job that has
+    /// already reached a terminal state (completed or cancelled) is left
+    /// untouched and `false` is returned. The job's task sets `completed`
+    /// under the same lock, so whichever of the two takes it first wins and
+    /// a finished job can never be reported as cancelled.
+    fn cancel_if_running(&mut self) -> bool {
+        if self.status != "running" {
+            return false;
+        }
+        self.status = "cancelled".into();
+        self.finished_at = Some(Instant::now());
+        true
+    }
+}
+
 #[derive(Clone)]
 #[allow(dead_code)]
 struct ReconServer {
@@ -259,7 +275,9 @@ impl ReconServer {
         )
     }
 
-    #[tool(description = "Cancel a running asynchronous plugin job")]
+    #[tool(
+        description = "Cancel a running asynchronous plugin job. A job that has already finished is left as it is: the response reports its actual status, and plugin_status still returns its result."
+    )]
     async fn plugin_cancel(
         &self,
         Parameters(JobRequest { job_id }): Parameters<JobRequest>,
@@ -276,12 +294,17 @@ impl ReconServer {
             let (state, abort) = guard
                 .get(&job_id)
                 .ok_or_else(|| rmcp::ErrorData::invalid_params("unknown job", None))?;
-            abort.abort();
             let mut state = state
                 .lock()
                 .map_err(|_| rmcp::ErrorData::internal_error("job state lock poisoned", None))?;
-            state.status = "cancelled".into();
-            state.finished_at = Some(Instant::now());
+            if !state.cancel_if_running() {
+                // Already completed (or cancelled): nothing to stop, and
+                // its recorded outcome stands.
+                return Ok(
+                    serde_json::json!({"job_id": job_id, "status": state.status}).to_string(),
+                );
+            }
+            abort.abort();
             state.run_id.clone()
         };
         // Aborting the task above only stops this process from waiting on
@@ -681,6 +704,36 @@ async fn wait_for_shutdown_signal() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn job(status: &str) -> JobState {
+        JobState {
+            status: status.into(),
+            result: (status == "completed").then(|| "{}".into()),
+            finished_at: None,
+            run_id: Some("run-1".into()),
+        }
+    }
+
+    #[test]
+    fn cancel_stops_a_running_job() {
+        let mut state = job("running");
+        assert!(state.cancel_if_running());
+        assert_eq!(state.status, "cancelled");
+        assert!(state.finished_at.is_some());
+    }
+
+    /// A job that finished before `plugin_cancel` arrived keeps its status
+    /// and result, rather than being reported as cancelled.
+    #[test]
+    fn cancel_leaves_a_finished_job_alone() {
+        for status in ["completed", "cancelled"] {
+            let mut state = job(status);
+            assert!(!state.cancel_if_running());
+            assert_eq!(state.status, status);
+            assert_eq!(state.finished_at, None);
+        }
+        assert_eq!(job("completed").result.as_deref(), Some("{}"));
+    }
 
     #[test]
     fn advertises_tool_capability() {
