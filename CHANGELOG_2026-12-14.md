@@ -44,3 +44,16 @@
     guidance in `SKILL.md` depends on that output) to confirm the new
     images behave the same under this fleet's read-only/unprivileged
     runtime policy.
+
+- Live-verified the `testssl` and `httpx` image updates above after
+  merge (follow-up to that entry's own "not yet exercised" note, not an
+  edit to it). Redeployed on the real host via the plugin-only path
+  (`docker pull` of `ghcr.io/testssl/testssl.sh:latest` and
+  `projectdiscovery/httpx:v1.13.1`, then
+  `sudo slickchook-plugin install plugins/testssl` and `plugins/httpx`);
+  the service restarted cleanly and stayed up. The operator then ran
+  both plugins live from an MCP client and reported both working
+  correctly under the fleet's real runtime policy. The installed
+  `.deb` remains 0.3.7 - the 0.3.8 bump only matters for the packaged
+  copy of `plugins/`, which takes effect on the next full package
+  reinstall.
