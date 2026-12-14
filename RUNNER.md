@@ -236,8 +236,6 @@ the artifacts tree.
 
 ## 5. Install the systemd service
 
-Create `/etc/systemd/system/slickchook.service`:
-
 The installer also creates `/etc/slickchook/slickchook.toml` (root:slickchook,
 0640) and the unit loads it through `SLICKCHOOK_CONFIG`. Set the listener port there:
 
@@ -245,11 +243,20 @@ The installer also creates `/etc/slickchook/slickchook.toml` (root:slickchook,
 bind_addr = "127.0.0.1:18080"
 ```
 
+Create `/etc/systemd/system/slickchook.service` with the contents of
+`deploy/slickchook.service` (both installers install that file):
+
 ```ini
 [Unit]
 Description=Slickchook MCP server
-Wants=docker.service
-After=network.target docker.service
+Wants=docker.service network-online.target
+# Start only once PostgreSQL accepts connections: every local cluster unit
+# (postgresql@VERSION-NAME) is ordered Before=postgresql.service and only
+# finishes starting when its server is ready. Without this, slickchook can
+# start first at boot, fail to connect, and depend on Restart= to recover.
+# After= only orders: it doesn't pull PostgreSQL in, so a remote
+# DATABASE_URL still works (network-online.target covers that case).
+After=network-online.target docker.service postgresql.service
 
 [Service]
 Type=simple
@@ -257,13 +264,16 @@ User=slickchook
 Group=slickchook
 WorkingDirectory=/var/lib/slickchook
 Environment=SLICKCHOOK_RUNNER=/opt/slickchook/slickchook-runner
+Environment=SLICKCHOOK_CONFIG=/etc/slickchook/slickchook.toml
+EnvironmentFile=-/etc/slickchook/postgres.env
+EnvironmentFile=-/etc/slickchook/plugin-secrets.env
 Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
 ExecStart=/opt/slickchook/slickchook
 Restart=on-failure
 RestartSec=5s
 UMask=0027
 
-# Do not set NoNewPrivileges=true: the runner relies on its setgid bit.
+# The runner relies on its setgid bit to obtain Docker socket access.
 NoNewPrivileges=false
 
 [Install]
