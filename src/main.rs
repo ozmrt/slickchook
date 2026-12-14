@@ -40,7 +40,9 @@ fn job_retention() -> Duration {
 /// regardless of age.
 fn spawn_job_sweeper(jobs: JobMap) {
     let retention = job_retention();
-    let sweep_interval = Duration::from_secs(60).min(retention).max(Duration::from_secs(1));
+    let sweep_interval = Duration::from_secs(60)
+        .min(retention)
+        .max(Duration::from_secs(1));
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(sweep_interval);
         loop {
@@ -165,7 +167,11 @@ impl ReconServer {
     ) -> Result<String, rmcp::ErrorData> {
         let result = self
             .plugin_manager
-            .run_plugin_with_input(&plugin, serde_json::Value::Object(input), input_run_id.as_deref())
+            .run_plugin_with_input(
+                &plugin,
+                serde_json::Value::Object(input),
+                input_run_id.as_deref(),
+            )
             .await
             .map_err(|error| rmcp::ErrorData::internal_error(error.to_string(), None))?;
         serde_json::to_string_pretty(&result)
@@ -521,7 +527,12 @@ fn build_router(
     shutdown: CancellationToken,
 ) -> axum::Router {
     let service = StreamableHttpService::new(
-        move || Ok(ReconServer::new(Arc::clone(&plugin_manager), Arc::clone(&jobs))),
+        move || {
+            Ok(ReconServer::new(
+                Arc::clone(&plugin_manager),
+                Arc::clone(&jobs),
+            ))
+        },
         LocalSessionManager::default().into(),
         mcp_http_config(shutdown),
     );
@@ -594,7 +605,10 @@ mod tests {
         axum::Router::new().route_service(MCP_PATH, service)
     }
 
-    fn initialize_request(host: &str, origin: Option<&str>) -> axum::http::Request<axum::body::Body> {
+    fn initialize_request(
+        host: &str,
+        origin: Option<&str>,
+    ) -> axum::http::Request<axum::body::Body> {
         let body = serde_json::json!({
             "jsonrpc": "2.0",
             "id": 1,
@@ -612,7 +626,9 @@ mod tests {
         if let Some(origin) = origin {
             builder = builder.header("origin", origin);
         }
-        builder.body(axum::body::Body::from(body.to_string())).unwrap()
+        builder
+            .body(axum::body::Body::from(body.to_string()))
+            .unwrap()
     }
 
     async fn status_for(host: &str, origin: Option<&str>) -> axum::http::StatusCode {
@@ -627,8 +643,14 @@ mod tests {
     #[tokio::test]
     async fn accepts_loopback_host_as_rewritten_by_caddy() {
         // What Caddy's `header_up Host {upstream_hostport}` sends upstream.
-        assert_eq!(status_for("127.0.0.1:8080", None).await, axum::http::StatusCode::OK);
-        assert_eq!(status_for("localhost:8080", None).await, axum::http::StatusCode::OK);
+        assert_eq!(
+            status_for("127.0.0.1:8080", None).await,
+            axum::http::StatusCode::OK
+        );
+        assert_eq!(
+            status_for("localhost:8080", None).await,
+            axum::http::StatusCode::OK
+        );
     }
 
     #[tokio::test]
@@ -641,7 +663,10 @@ mod tests {
         );
         // The public hostname is only ever accepted by Caddy's site block,
         // never directly by this listener.
-        assert_eq!(status_for("slickchook:8443", None).await, axum::http::StatusCode::FORBIDDEN);
+        assert_eq!(
+            status_for("slickchook:8443", None).await,
+            axum::http::StatusCode::FORBIDDEN
+        );
     }
 
     #[tokio::test]
