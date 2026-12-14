@@ -349,6 +349,14 @@ built from.
   seconds (`list_plugins`' `docker.timeout_seconds` is a ceiling, not an
   estimate, but it's the best signal you have for how long to expect to
   wait).
+- **A `job_id` outlives your connection, but not the server.** If the MCP
+  connection drops, reconnect and keep polling the same `job_id`s. If
+  `plugin_status` instead answers `unknown job`, the server restarted or
+  the finished job aged out; don't blindly rerun the plugin. Look it up
+  with `list_runs_by_target` first: a finished run is there with its
+  status and artifacts. A run still shown as `running` well past its
+  `docker.timeout_seconds` was interrupted by a restart and will never
+  finish, so that one is safe to run again.
 - **Check `list_runs_by_target` before, not after.** Discovering
   five minutes in that a plugin already ran against this exact target
   recently wastes the time you were trying to save.

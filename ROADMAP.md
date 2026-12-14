@@ -106,6 +106,10 @@ for any assessed target environment.
   gate the artifact-read tools (`list_runs_by_target`, `list_run_artifacts`,
   `read_artifact`) behind this once it lands.
 - [ ] Enforce per-subject job/artifact isolation, concurrency quotas, and
-  reconnect-safe cancellation semantics.
+  reconnect-safe cancellation semantics. (Since the 2026-12-14 transport
+  migration, jobs are deliberately shared across all MCP sessions, which
+  makes polling and cancelling reconnect-safe but not per-subject; that
+  matches today's single-trust-level model, SC-012, until authorization
+  lands.)
 - [ ] Add restart, reconnect, concurrent-client, token-expiry, and authorization
   regression tests before enabling remote multi-client deployment.

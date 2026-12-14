@@ -130,7 +130,8 @@ paths in detail):
   ```
 
 Either path restarts the `slickchook` service, which drops any live MCP
-session. Confirm the service actually settled afterward (a fresh
+session and forgets every `start_plugin` job (`plugin_status` then
+answers `unknown job`; finished runs stay in the run history). Confirm the service actually settled afterward (a fresh
 `Active: active (running) since <just now>` timestamp, no flapping)
 before treating the redeploy as done - and avoid stacking multiple
 redeploys back-to-back without letting the service settle in between,
