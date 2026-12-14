@@ -479,10 +479,10 @@ impl PostgresStore {
     /// Inserts a tool call's audit row with outcome `running` the moment
     /// the call starts, returning its `call_id` for `finish_tool_call`.
     pub async fn start_tool_call(&self, audit: &crate::audit::ToolCallAudit) -> Result<i64> {
-        const SQL: &str = "INSERT INTO mcp_tool_calls (tool, outcome, session_id, client_name, client_version, plugin, target, run_id, job_id, artifact_path) VALUES ($1,'running',$2,$3,$4,$5,$6,$7,$8,$9) RETURNING call_id";
+        const SQL: &str = "INSERT INTO mcp_tool_calls (tool, outcome, session_ref, client_name, client_version, plugin, target, run_id, job_id, artifact_path) VALUES ($1,'running',$2,$3,$4,$5,$6,$7,$8,$9) RETURNING call_id";
         let params: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[
             &audit.tool,
-            &audit.session_id,
+            &audit.session_ref,
             &audit.client_name,
             &audit.client_version,
             &audit.plugin,
@@ -859,7 +859,7 @@ mod tests {
         let target = format!("audit-{}.example", uuid::Uuid::new_v4());
         let mut audit = crate::audit::ToolCallAudit {
             tool: "start_plugin".into(),
-            session_id: Some("session-1".into()),
+            session_ref: Some("0123456789abcdef".into()),
             client_name: Some("test-client".into()),
             plugin: Some("rawping".into()),
             target: Some(target.clone()),
@@ -891,7 +891,7 @@ mod tests {
             .read()
             .await
             .query_one(
-                "SELECT tool, outcome, duration_ms, job_id, target, client_name, session_id, finished_at IS NOT NULL FROM mcp_tool_calls WHERE call_id = $1",
+                "SELECT tool, outcome, duration_ms, job_id, target, client_name, session_ref, finished_at IS NOT NULL FROM mcp_tool_calls WHERE call_id = $1",
                 &[&call_id],
             )
             .await
@@ -910,7 +910,7 @@ mod tests {
         );
         assert_eq!(
             row.get::<_, Option<String>>(6).as_deref(),
-            Some("session-1")
+            Some("0123456789abcdef")
         );
         assert!(row.get::<_, bool>(7));
         std::fs::remove_dir_all(&root).ok();

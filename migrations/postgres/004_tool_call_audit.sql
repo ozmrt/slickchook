@@ -14,7 +14,9 @@ CREATE TABLE IF NOT EXISTS mcp_tool_calls (
     tool TEXT NOT NULL,
     outcome TEXT NOT NULL CHECK (outcome IN ('running', 'ok', 'error')),
     error TEXT,
-    session_id TEXT,
+    -- First 16 hex digits of SHA-256(Mcp-Session-Id): groups a session's
+    -- calls without storing the id, which works as a session credential.
+    session_ref TEXT,
     client_name TEXT,
     client_version TEXT,
     plugin TEXT,

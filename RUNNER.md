@@ -466,18 +466,22 @@ not it succeeds:
   short by a crash or restart still leaves a `running` row:
 
   ```sql
-  SELECT started_at, tool, outcome, duration_ms, client_name, session_id,
+  SELECT started_at, tool, outcome, duration_ms, client_name, session_ref,
          plugin, target, run_id, job_id, artifact_path, error
   FROM mcp_tool_calls ORDER BY call_id DESC LIMIT 50;
   ```
 
 Each record holds the tool, outcome (`ok`/`error`, with the error message),
-duration, the `Mcp-Session-Id`, the client name and version the client
-reported at `initialize`, and the identifiers the call named or created:
+duration, a session reference (the first 16 hex digits of the SHA-256 of
+the `Mcp-Session-Id`: enough to group one session's calls, without
+recording the id itself, which works as a session credential), the client
+name and version the client reported at `initialize`, and the identifiers the call named or created:
 plugin, target, run id, job id, artifact path. It never holds other input
 values: a plugin's full input stays only in `plugin_runs.input_json`,
 because inputs can contain credentials (SC-005). The client name is
-self-reported, not authenticated (SC-012).
+self-reported, not authenticated (SC-012). Journal values are escaped, so a
+newline or control character in a client- or target-supplied value can't
+forge a separate journal line; the table stores values exactly as given.
 
 Rows are never pruned automatically, and `purge_runs_by_target`
 deliberately leaves them in place, so a purge stays on record (including

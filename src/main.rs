@@ -9,7 +9,7 @@ use rmcp::{
     },
 };
 use serde::Deserialize;
-use slickchook::audit::{ToolCallAudit, bounded_error};
+use slickchook::audit::{ToolCallAudit, bounded_error, session_fingerprint};
 use slickchook::plugin_manager::{ArtifactContent, PluginManager};
 use slickchook::storage::DatabaseTls;
 use std::sync::Arc;
@@ -445,12 +445,12 @@ impl ServerHandler for ReconServer {
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<CallToolResponse, rmcp::ErrorData> {
         let mut audit = ToolCallAudit::new(&request.name, request.arguments.as_ref());
-        audit.session_id = context
+        audit.session_ref = context
             .extensions
             .get::<axum::http::request::Parts>()
             .and_then(|parts| parts.headers.get("mcp-session-id"))
             .and_then(|value| value.to_str().ok())
-            .map(str::to_owned);
+            .map(session_fingerprint);
         if let Some(info) = context.peer.peer_info() {
             audit.client_name = Some(info.client_info.name.clone());
             audit.client_version = Some(info.client_info.version.clone());
@@ -460,7 +460,7 @@ impl ServerHandler for ReconServer {
         let call_id = match self.plugin_manager.start_tool_call(&audit).await {
             Ok(call_id) => Some(call_id),
             Err(error) => {
-                tracing::warn!(tool = %audit.tool, %error, "failed to record tool call start");
+                tracing::warn!(tool = ?audit.tool, %error, "failed to record tool call start");
                 None
             }
         };
@@ -493,11 +493,15 @@ impl ServerHandler for ReconServer {
         };
         let duration_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
 
+        // Every value here can come from the client or from a scanned
+        // target, so each is recorded with Debug formatting (`?` / quoted
+        // str), which escapes newlines and control characters: a value can't
+        // break out into a forged journal line.
         tracing::info!(
-            tool = %audit.tool,
+            tool = ?audit.tool,
             outcome,
             duration_ms,
-            session_id = audit.session_id.as_deref(),
+            session_ref = audit.session_ref.as_deref(),
             client = audit.client_name.as_deref(),
             plugin = audit.plugin.as_deref(),
             target = audit.target.as_deref(),
@@ -513,7 +517,7 @@ impl ServerHandler for ReconServer {
                 .finish_tool_call(call_id, &audit, outcome, error.as_deref(), duration_ms)
                 .await
         {
-            tracing::warn!(call_id, tool = %audit.tool, %error, "failed to record tool call end");
+            tracing::warn!(call_id, tool = ?audit.tool, %error, "failed to record tool call end");
         }
         response
     }

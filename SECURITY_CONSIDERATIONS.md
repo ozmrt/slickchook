@@ -268,9 +268,10 @@ does make it far easier to browse everything at once rather than only what a
 single `run_plugin` call itself returned. `read_artifact` labels returned
 content as untrusted report data and logs each read via `tracing`. Since
 2026-12-14 every tool call is also audited in the journal and the
-`mcp_tool_calls` table (RUNNER.md "Auditing tool calls") with its
-`Mcp-Session-Id` and the client name the client reported, but neither is an
-authenticated identity: any caller can claim any client name. Do not expose this server to untrusted or multi-tenant callers until the
+`mcp_tool_calls` table (RUNNER.md "Auditing tool calls") with a
+fingerprint of its `Mcp-Session-Id` and the client name the client
+reported, but neither is an authenticated identity: any caller can claim
+any client name. Do not expose this server to untrusted or multi-tenant callers until the
 OAuth 2.1 work in `ROADMAP.md` lands and these tools are gated by it.
 
 ### SC-013: PostgreSQL connection TLS is opt-in, not default
@@ -445,7 +446,8 @@ direct loopback request with a foreign `Host` gets 403; `/sse` returns
 404. Unit tests in `src/main.rs` pin the `Host`/`Origin` behavior so a
 future config change can't silently drop it. `bind_addr` must still stay
 loopback-only; with the `Host` check now in the server itself that is
-defense in depth rather than the sole mitigation.
+defense in depth rather than the sole mitigation. See
+`changelog/2026-12-14.md` (the SSE to Streamable HTTP migration entry).
 
 ### SC-017: Screenshot/OCR content is an accepted prompt-injection vector
 
@@ -991,7 +993,10 @@ See `changelog/2026-12-14.md` (schema migration tracking entry). The live
 ### SC-025: The tool-call audit log keeps targets indefinitely
 
 Status: Accepted  
-Severity: Low (data retention)
+Severity: Low (data retention)  
+Trust boundary: the PostgreSQL database and the service journal, readable
+by their administrators (the database role, `postgres`, and journal
+readers such as the `adm` group); no MCP tool reads or deletes this log.
 
 Every MCP tool call is recorded in the `mcp_tool_calls` table (RUNNER.md
 "Auditing tool calls"), including the target it named, and rows are never
@@ -1004,7 +1009,11 @@ Current controls: only identifiers are recorded (tool, plugin, target, run
 and job ids, artifact path, error message), never other input values, so
 credentials passed as plugin inputs (SC-005) are not copied into this
 permanent table; their only copy stays in `plugin_runs.input_json`, which
-a purge does delete. Error messages are capped at 1000 characters.
+a purge does delete. Error messages are capped at 1000 characters. The
+`Mcp-Session-Id` is stored only as a SHA-256 fingerprint, since the id
+itself works as a session credential. Journal fields are escaped, so a
+client- or target-supplied value can't forge journal lines. Introduced in
+0.4.4; see `changelog/2026-12-14.md` (tool-call audit entry).
 
 Residual risk and options: if an engagement requires removing every trace
 of a target, delete its `mcp_tool_calls` rows directly in PostgreSQL as an

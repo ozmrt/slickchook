@@ -12,7 +12,8 @@ pub const ERROR_MAX_CHARS: usize = 1000;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ToolCallAudit {
     pub tool: String,
-    pub session_id: Option<String>,
+    /// `session_fingerprint` of the `Mcp-Session-Id`, never the raw id.
+    pub session_ref: Option<String>,
     pub client_name: Option<String>,
     pub client_version: Option<String>,
     pub plugin: Option<String>,
@@ -63,6 +64,19 @@ impl ToolCallAudit {
             self.job_id = field("job_id");
         }
     }
+}
+
+/// A stable, non-reversible reference to an MCP session for the audit log:
+/// the first 16 hex digits of the SHA-256 of its `Mcp-Session-Id`. Enough to
+/// group one session's calls, without recording the id itself, which
+/// whoever holds it can use to send requests in that session.
+pub fn session_fingerprint(session_id: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(session_id.as_bytes())
+        .iter()
+        .take(8)
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// An error message cut to `ERROR_MAX_CHARS`, for storage.
@@ -136,6 +150,17 @@ mod tests {
         listed.absorb_result_text("[1,2]");
         listed.absorb_result_text("not json");
         assert_eq!(listed.run_id, None);
+    }
+
+    #[test]
+    fn session_fingerprint_is_stable_short_and_not_the_id() {
+        let id = "37ea34e4-0e84-43a0-a664-66b0bdff8475";
+        let fingerprint = session_fingerprint(id);
+        assert_eq!(fingerprint, session_fingerprint(id));
+        assert_eq!(fingerprint.len(), 16);
+        assert!(fingerprint.chars().all(|c| c.is_ascii_hexdigit()));
+        assert!(!id.contains(&fingerprint));
+        assert_ne!(fingerprint, session_fingerprint("another-session"));
     }
 
     #[test]
