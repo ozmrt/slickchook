@@ -35,6 +35,86 @@ for any assessed target environment.
 - [ ] Add plugin smoke tests for image entrypoints and required files.
 - [ ] Redact secrets from inputs, logs, database records, and artifacts.
 - [ ] Preserve least privilege for the MCP service and runner.
+- [ ] Add a bulk plugin install script (for example `slickchook-plugin
+  install-all`, or `install` taking several directories or a list file),
+  since each plugin is installed one at a time today and the bundled set
+  (58 plugins) is larger than a typical live set. It should:
+  - Install all bundled plugins, a named list, or a list file.
+  - Pull or build each image and run the existing presence check before
+    enabling it.
+  - Continue past a failing plugin and end with a per-plugin summary
+    (installed, skipped, failed, with the reason).
+  - Restart the service once at the end, not once per plugin.
+  - Support `--dry-run` to show what would change.
+- [ ] Add a script that checks each plugin's official upstream repository
+  or image registry for new tool releases and reports them. It needs:
+  - Each manifest to record its upstream source and the tool version it
+    currently pins.
+  - Upstream images pinned by digest rather than a moving tag such as
+    `:latest` (11 plugins use upstream images today, none by digest).
+  - Report-only output: it never edits manifests or images. Updates still
+    go through `PLUGIN_WORKFLOW.md` (PR, local verification, live test).
+- [ ] Give each available update a safety rating from a practical set of
+  criteria. "Safe" means a routine update; "review" means a person reads
+  the release notes and diff first; "blocked" means don't update yet,
+  whatever the version number says. Criteria:
+  - Release maturity: a final release, not a pre-release, RC, beta or
+    nightly, published at least 7 days ago and not since withdrawn or
+    replaced by an urgent follow-up patch.
+  - Version change: a patch or minor version is a candidate for "safe"; a
+    major version, or a project without semantic versioning, is "review".
+  - Provenance: published from the official repository or registry
+    namespace the manifest records. Signed tags, signed images or
+    published checksums verify where the project offers them. A change of
+    owner, maintainers, repository or image publisher is "review"; a
+    failed signature or checksum is "blocked".
+  - Interface compatibility: every flag and argument the manifest passes
+    still exists in the new version's `--help`, the plugin smoke test (item above)
+    passes, and the output format the plugin documents is unchanged.
+    Anything removed or renamed is "review".
+  - Behaviour changes: release notes that change scan defaults (speed,
+    concurrency, intrusiveness), add telemetry, auto-update or new network
+    destinations, or change licensing are "review".
+  - Security: an update that fixes a vulnerability in the pinned version
+    raises its priority. A new version or image with known critical
+    vulnerabilities (from an image scan) is "blocked" until patched.
+  - Image hygiene: the image is available for the host's architecture, and
+    an unexplained jump in image size or base image is "review".
+- [ ] Treat everything the upstream check reads as untrusted data, never
+  as instructions: repository files, READMEs, release notes, changelogs,
+  tags, issue text, image labels and image contents. These are written by
+  third parties, and the people and AI agents reviewing an update act on
+  them, so they are a prompt-injection and supply-chain surface (see
+  "Prompt-injection resilience and testing" below). Controls:
+  - Read upstream through release and registry APIs where possible. When
+    a checkout is unavoidable, make it in a new, empty directory outside
+    any agent's working directory, with Git hooks disabled
+    (`core.hooksPath=/dev/null`) and no submodules or LFS fetches, and
+    never run build or install commands from upstream docs (such as
+    `curl | sh`) as part of the check.
+  - Show upstream text to people and agents only as quoted, labelled
+    untrusted content, with hidden characters (zero-width, bidirectional
+    overrides, Unicode tag characters) and HTML comments flagged.
+  - Detect known AI-agent instruction and configuration files and
+    directories in the candidate version's repository and image, and
+    compare them with the pinned version: `AGENTS.md`, `CLAUDE.md`,
+    `GEMINI.md`, `SKILL.md`, `.claude/`, `.codex/`, `.gemini/`,
+    `.cursor/`, `.cursorrules`, `.windsurfrules`, `.clinerules`, `.roo/`,
+    `.kiro/`, `.continue/`, `.aider*`, `.github/copilot-instructions.md`,
+    `.github/instructions/`, `.mcp.json`, and editor or container
+    configuration that can run commands (`.vscode/tasks.json`,
+    `.vscode/settings.json`, `.devcontainer/`). Keep this list in one
+    data file so it can grow as new agents appear.
+  - Ratings: any of these present is a warning in the report. One that is
+    new or changed since the pinned version is "review". One that can run
+    commands or start servers (agent hooks or permission settings, MCP
+    server definitions, auto-run tasks, devcontainer lifecycle commands),
+    or text that contains hidden characters or instructions addressed to
+    an AI agent, is "blocked" until a person has reviewed it.
+  - The upstream-check and bulk-install scripts never load or follow
+    these files, and the warnings say which file was found and why it
+    matters, so a reviewer doesn't have to open it in an agent to find
+    out.
 
 ## Static web-content analysis
 
