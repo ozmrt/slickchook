@@ -144,3 +144,18 @@
     yet exercised: the real deployment after a `.deb` reinstall, and a
     real plugin running long enough to rely on the transport's 15-second
     keep-alive pings through Caddy.
+
+- Documented how async jobs behave after the Streamable HTTP migration,
+  where the job map became shared across sessions and still lives only in
+  memory:
+  - `SKILL.md` §3: a `job_id` survives a dropped connection (reconnect and
+    keep polling), but not a service restart or retention eviction. On
+    `unknown job`, check `list_runs_by_target` before rerunning: finished
+    runs are recorded there, and a run left `running` past its timeout was
+    interrupted by a restart (nothing ever updates such a row).
+  - `PLUGIN_WORKFLOW.md` and `RUNNER.md` (`SLICKCHOOK_JOB_RETENTION_SECONDS`
+    row): a restart forgets every job; jobs are shared by all sessions.
+  - `ROADMAP.md`: noted on the per-subject isolation item that jobs are now
+    deliberately shared across sessions (reconnect-safe, not per-subject,
+    in line with SC-012).
+  - Version bumped to 0.4.1 because the `.deb` ships `RUNNER.md`.
