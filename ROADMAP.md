@@ -1,6 +1,6 @@
 # Slickchook roadmap
 
-Updated: 2026-10-15
+Updated: 2026-12-14
 
 This roadmap covers Slickchook server, runner, plugin, persistence, security,
 and deployment capabilities only. It does not contain findings or work items
@@ -95,8 +95,12 @@ for any assessed target environment.
   PostgreSQL is now the sole, required backend.
 - [ ] Persist MCP sessions, authenticated subject/client ownership, expiry, and
   resumable event history.
-- [ ] Migrate the HTTP transport to Streamable HTTP with `Mcp-Session-Id` and
-  `Last-Event-ID` replay support while retaining compatibility during rollout.
+- [x] Migrate the HTTP transport to Streamable HTTP with `Mcp-Session-Id` and
+  `Last-Event-ID` replay support (`rmcp 3.13` `StreamableHttpService` at
+  `/mcp`, 2026-12-14). Shipped as a hard cutover rather than retaining SSE
+  compatibility: the patched `rmcp` releases no longer contain an SSE server
+  at all (see SC-016). Sessions and replay state are in memory only; durable
+  sessions remain the separate item above.
 - [ ] Implement MCP OAuth 2.1 authorization discovery, PKCE, bearer validation,
   audience checks, and scoped permissions (`read`, `run`, `cancel`, `admin`);
   gate the artifact-read tools (`list_runs_by_target`, `list_run_artifacts`,

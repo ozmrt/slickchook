@@ -158,18 +158,24 @@ chmod 0644 /etc/caddy/tls/server.crt
 # reverse_proxy targets slickchook's bind_addr default (127.0.0.1:8080). If
 # bind_addr is later customized in /etc/slickchook/slickchook.toml, update
 # this target to match.
+# header_up Host rewrites Host to the loopback upstream: slickchook's
+# Streamable HTTP transport only accepts loopback Host values (its
+# DNS-rebinding defense, see SECURITY_CONSIDERATIONS.md SC-016), and this
+# site block has already matched the real public hostname by this point.
 cat > /etc/caddy/Caddyfile <<EOF2
 {
   auto_https off
 }
 ${CADDY_HOSTNAME}:${CADDY_LISTEN_PORT} {
   tls /etc/caddy/tls/server.crt /etc/caddy/tls/server.key
-  reverse_proxy 127.0.0.1:8080
+  reverse_proxy 127.0.0.1:8080 {
+    header_up Host {upstream_hostport}
+  }
 }
 EOF2
 systemctl enable --now caddy.service
 systemctl reload caddy.service || systemctl restart caddy.service
-echo "MCP endpoint (via Caddy, TLS): https://${CADDY_HOSTNAME}:${CADDY_LISTEN_PORT}/sse"
+echo "MCP endpoint (via Caddy, TLS): https://${CADDY_HOSTNAME}:${CADDY_LISTEN_PORT}/mcp"
 echo "Connecting clients must resolve '${CADDY_HOSTNAME}' to this host and trust"
 echo "exactly this certificate, pinned at provisioning time:"
 echo "  /etc/caddy/tls/server.crt"

@@ -70,3 +70,77 @@
   - No behavior change, so no version bump and no reinstall needed. Verified:
     `cargo build --locked --release --bins`, `cargo test --lib` (17/17),
     `--bin slickchook` (2/2), `--bin slickchook-runner` (6/6).
+- Migrated the MCP server from the deprecated SSE transport to MCP's
+  Streamable HTTP transport, resolving SC-016 (the `rmcp` DNS-rebinding
+  advisory GHSA-89vp-x53w-74fx, whose fix only exists in `rmcp` releases
+  that no longer contain an SSE server at all).
+  - `rmcp` `0.5.0` -> `3.13.0` (latest; at or above the patched version of
+    every published `rmcp` advisory - re-checked one by one in SC-019's
+    new addendum, including three published after the last review:
+    GHSA-4432-vg92-fqh6, GHSA-5p52-q7pq-9fq2, GHSA-c9f9-cp8h-jcj5).
+    Features: `server` + `transport-streamable-http-server`; the server is
+    mounted with `axum` (`StreamableHttpService` + `LocalSessionManager`,
+    matching rmcp's own official example). Endpoint is now `/mcp`; `/sse`
+    returns 404.
+  - **Breaking for clients:** an MCP client registered against
+    `https://<host>:8443/sse` must be re-added as an HTTP (Streamable
+    HTTP) server at `https://<host>:8443/mcp` - see `CLIENT_SETUP.md` §3.
+    Shipped as a hard cutover, not a dual-transport rollout, since no
+    patched `rmcp` can serve SSE. Version bumped to 0.4.0.
+  - DNS-rebinding/cross-origin defense now lives in Slickchook's own
+    listener: rmcp's default loopback-only `Host` allowlist is kept, and
+    every request carrying an `Origin` header is rejected
+    (`enforce_origin_validation`). Caddy now rewrites `Host` to its loopback
+    upstream (`header_up Host {upstream_hostport}`) in both
+    `scripts/install-ubuntu.sh` and `scripts/build-deb.sh`; both already
+    regenerate the Caddyfile on every install/upgrade, so an existing
+    deployment picks this up automatically with no config migration.
+  - Fixed a bug the new transport would otherwise have made far worse: the
+    async job map (`start_plugin`/`plugin_status`/`plugin_cancel`) and its
+    eviction sweeper were created per `ReconServer` instance, i.e. per SSE
+    connection - the already-documented "unknown job from another
+    connection" limitation (`CHANGELOG_2026-08-10.md`). Streamable HTTP
+    builds an instance per session, and per *request* for clients on the
+    sessionless `2026-07-28` protocol, which would have made
+    `plugin_status` never find any job and leaked one sweeper task per
+    request. The map and sweeper are now created once in `main` and shared,
+    so a job is visible from any later session. (No trust-boundary change:
+    all callers are already equally trusted, SC-012; job IDs are random
+    UUIDs.)
+  - The service now also shuts down gracefully on SIGTERM (what systemd
+    sends), not only Ctrl+C.
+  - Rewrote `scripts/test-mcp-live.sh` and `scripts/test-mcp-async.sh` for
+    Streamable HTTP on a new shared helper, `scripts/mcp-client.sh`
+    (`MCP_URL`, `MCP_CURL_OPTS` for testing through Caddy/TLS). Also fixed
+    a pre-existing bug in `test-mcp-async.sh`: it waited for a job
+    `status` of `success`/`failed`, but `plugin_status` reports the job's
+    own state (`running`/`completed`/`cancelled`) with the run result as a
+    JSON string in `result`, so it could never detect completion and
+    always ran to its 15-minute timeout. New `MCP_POLL_NEW_SESSION=1` polls
+    from a second session.
+  - Docs: `README.md`, `RUNNER.md`, `CLIENT_SETUP.md` (including the
+    Claude Code `claude mcp add --transport http` command),
+    `ARCHITECTURE.md` (client-connection diagram, which also wrongly said
+    `start_plugin` results were pushed down the stream), `PLUGIN_WORKFLOW.md`,
+    `SECURITY_CONSIDERATIONS.md` (SC-016 resolved, SC-019 addendum),
+    `ROADMAP.md`.
+  - Verified: `cargo build --locked --release --bins`, `cargo test --lib`
+    (17/17), `cargo test --bin slickchook` (6/6 - four new tests pinning
+    the `Host`/`Origin`/`/sse` behavior), `cargo test --bin
+    slickchook-runner` (6/6). End to end, as close to production as
+    possible without touching the live service: the new binary against a
+    throwaway PostgreSQL, behind a user-level Caddy using the installer's
+    exact Caddyfile shape and a self-signed `CA:TRUE` certificate, over
+    TLS - `initialize`, `tools/list` (all 10 tools), `list_plugins`,
+    `run_plugin`, and `start_plugin` polled to completion from a *second*
+    session all worked; Claude Code's real HTTP client reported
+    `✔ Connected` (Node's strict TLS verification, and confirming it sends
+    no `Origin` header); `Origin`-bearing requests got 403, a direct
+    loopback request with a foreign `Host` got 403, a rebound-hostname TLS
+    connection to Caddy was refused, `/sse` got 404; SIGTERM shut down
+    cleanly in ~110 ms. Plugin runs themselves failed in that harness only
+    because the unprivileged test binary has no Docker socket access (the
+    runner's own `permission denied ... docker.sock`), as expected. Not
+    yet exercised: the real deployment after a `.deb` reinstall, and a
+    real plugin running long enough to rely on the transport's 15-second
+    keep-alive pings through Caddy.

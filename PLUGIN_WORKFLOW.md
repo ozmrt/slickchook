@@ -21,7 +21,9 @@ loopback shortcut - see "Test from an MCP AI client" below for why that
 distinction matters):
 
 ```
-curl -sk --resolve <hostname>:8443:127.0.0.1 https://<hostname>:8443/sse
+MCP_URL=https://<hostname>:8443/mcp \
+MCP_CURL_OPTS="--cacert /etc/caddy/tls/server.crt --resolve <hostname>:8443:127.0.0.1" \
+  scripts/test-mcp-live.sh --human
 ```
 
 Starting from a confirmed-good baseline matters for two reasons: it gives

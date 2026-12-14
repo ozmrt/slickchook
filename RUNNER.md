@@ -279,7 +279,13 @@ sudo systemctl status slickchook.service
 sudo journalctl -u slickchook.service -n 100 --no-pager
 ```
 
-The server listens on `127.0.0.1:8080` and exposes its SSE endpoint at `/sse`.
+The server listens on `127.0.0.1:8080` and exposes its MCP Streamable HTTP
+endpoint at `/mcp`. It only accepts requests whose `Host` header is a loopback
+address (`localhost`, `127.0.0.1`, `::1`) and rejects any request carrying a
+browser `Origin` header - its DNS-rebinding and cross-origin defenses (see
+`SECURITY_CONSIDERATIONS.md` SC-016). The Caddy front-end below rewrites `Host`
+to this loopback upstream for every request it has already matched to the
+real public hostname.
 
 ## Front the MCP endpoint with Caddy (TLS)
 
@@ -329,6 +335,12 @@ connected client already has. Delete `/etc/caddy/tls/server.{crt,key}`
 manually to force reissuance (and re-deliver the new certificate to
 connecting clients).
 
+Caddy rewrites the forwarded `Host` header to its loopback upstream
+(`header_up Host {upstream_hostport}`), which `slickchook` requires: its own
+listener rejects any non-loopback `Host` as a possible DNS-rebinding attempt
+(SC-016). A hand-maintained Caddyfile that omits this line makes every MCP
+request fail with `403 Forbidden: Host header is not allowed`.
+
 If a Node-based MCP client (Claude Code included) fails to connect with
 no more diagnostic than "Failed to connect," while `curl --cacert
 server.crt` against the same endpoint succeeds, the certificate was
@@ -341,11 +353,15 @@ First check the endpoint and confirm the service account still has no direct
 Docker access:
 
 ```bash
-curl -N --max-time 2 http://127.0.0.1:8080/sse
+curl -sS -H 'content-type: application/json' \
+  -H 'accept: application/json, text/event-stream' \
+  --data '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"check","version":"1"}}}' \
+  http://127.0.0.1:8080/mcp
 sudo -u slickchook docker version
 ```
 
-The first command should return an SSE `endpoint` event. The second command is
+The first command should return a `data:` line carrying the `initialize`
+result, with `"serverInfo":{"name":"slickchook",...}`. The second command is
 expected to fail with Docker socket permission denied; this confirms that Docker
 access is restricted to the setgid runner.
 

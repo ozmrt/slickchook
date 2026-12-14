@@ -4,7 +4,7 @@ This is a living record of Slickchook security assumptions, controls, and open
 concerns. Update it whenever a security-relevant behavior is introduced,
 discovered, fixed, or deliberately accepted.
 
-Last reviewed: 2026-10-25
+Last reviewed: 2026-12-14
 
 ## Trust boundaries
 
@@ -355,7 +355,7 @@ process directly. A failure here is logged and does not fail the run.
 
 ### SC-016: `rmcp` DNS rebinding vulnerability (CVE-2026-42559) — pinned version predates the fix, and the fix requires a transport migration
 
-Status: Open, mitigated in the current deployment model  
+Status: Resolved, 2026-12-14 (see the resolution at the end of this entry)  
 Severity: High per upstream advisory; lower in practice for this deployment, see below
 
 Slickchook is pinned to `rmcp 0.5.0`. Versions prior to `1.4.0` do not
@@ -414,6 +414,36 @@ Recommended hardening:
   and do not remove or bypass the Caddy front-end's hostname-scoped site
   block — both are load-bearing for the mitigation described above.
 - Re-review this entry once the migration lands and mark it resolved.
+
+**Resolution (2026-12-14):** migrated to `rmcp 3.13.0` and its
+`StreamableHttpService` transport (endpoint `/mcp`; the SSE endpoint is
+gone). `3.13.0` is at or above the patched version of every published
+`rmcp` advisory as of this date (see SC-019's 2026-12-14 addendum). The
+DNS-rebinding defense is now enforced by Slickchook's own listener, not
+only by deployment shape:
+
+- `Host`: rmcp's default loopback-only allowlist (`localhost`,
+  `127.0.0.1`, `::1`, any port) is kept. A rebound request reaching
+  `127.0.0.1:8080` directly - the residual exposure described above -
+  carries the attacker's hostname and is rejected with 403. Caddy rewrites
+  `Host` to its loopback upstream (`header_up Host {upstream_hostport}`)
+  only after its hostname-scoped site block has matched the real public
+  hostname, so the two checks are independent layers.
+- `Origin`: `enforce_origin_validation()` rejects every request that
+  carries an `Origin` header at all. MCP clients don't send one (confirmed
+  with Claude Code's real HTTP client); browsers always do on a cross-site
+  POST, so this blocks the browser-as-confused-deputy path even if `Host`
+  were somehow satisfied.
+
+Verified end to end (new binary + Caddy with the installer's Caddyfile +
+self-signed `CA:TRUE` certificate, over TLS): a normal client handshake
+succeeds; an `Origin`-bearing request through Caddy gets 403; a
+rebound-hostname TLS connection to Caddy is refused (no matching site); a
+direct loopback request with a foreign `Host` gets 403; `/sse` returns
+404. Unit tests in `src/main.rs` pin the `Host`/`Origin` behavior so a
+future config change can't silently drop it. `bind_addr` must still stay
+loopback-only; with the `Host` check now in the server itself that is
+defense in depth rather than the sole mitigation.
 
 ### SC-017: Screenshot/OCR content is an accepted prompt-injection vector
 
@@ -559,6 +589,34 @@ Recommended hardening:
 - Re-verify this reasoning (feature list + `sse_server.rs`'s own
   session logic) after any `rmcp` version bump, rather than assuming
   it still holds — a point release could restructure either.
+
+**Addendum (2026-12-14), re-reviewed for the SC-016 transport
+migration:** Slickchook now enables `server` and
+`transport-streamable-http-server` on `rmcp 3.13.0`, so the "not compiled
+in" argument above no longer holds for the server-side alerts. Re-checked
+every published `rmcp` advisory against `3.13.0` instead:
+
+- GHSA-89vp-x53w-74fx (DNS rebinding, patched `1.4.0`): applies to the
+  transport now in use; fixed, and configured as described in SC-016.
+- GHSA-9pj6-vhgr-3mwh (session-table leak DoS, patched `2.0.0`): applies;
+  fixed.
+- GHSA-4432-vg92-fqh6 (High, unbounded `tool_schemas` cache growth in the
+  Streamable HTTP server, `3.0.0` to `3.5.x`, patched `3.6.0`, published
+  after the previous review): applies to this transport; fixed in
+  `3.13.0`.
+- GHSA-33f5-2c5q-wgwj, GHSA-c9xm-49cp-xcr9, and GHSA-5p52-q7pq-9fq2 (OAuth
+  client metadata validation and SSRF, the last an incomplete fix of the
+  second, patched `3.7.0`): all in the `auth` feature, still not enabled,
+  and Slickchook is still never an OAuth client; also fixed in `3.13.0`
+  regardless.
+- GHSA-9g45-5xwm-f3wc and GHSA-c9f9-cp8h-jcj5 (Streamable HTTP *client*
+  header leak, patched `2.1.0`; unbounded client response buffering,
+  patched `3.9.0`): client-side only, `client` feature not enabled; also
+  fixed in `3.13.0` regardless.
+
+Re-run this per-advisory check (`gh api
+repos/modelcontextprotocol/rust-sdk/security-advisories`) on every `rmcp`
+bump rather than relying on feature-gating alone.
 
 ### SC-020: `rustls` TLS 1.3 handshake encryption-level boundary bug (GHSA-2mjx-qc3c-rqvc) — fixed by upgrading, unlike SC-019's four alerts
 
