@@ -14,9 +14,10 @@ This skill deliberately never hardcodes which specific tool fills a given
 role: the installed plugin set varies per instance and changes over time
 (a tool gets swapped for a faster/better alternative, only a subset of
 plugins is installed, a new capability gets added later). Call
-`list_plugins` at the start of every engagement and match installed
-plugins to the roles described below by reading their own `description`
-fields — that's the authoritative, up-to-date source for what a given
+`list_plugins` at the start of every engagement to shortlist installed
+plugins for the roles described below, then `describe_plugin` each one
+you intend to use and read its full `description` - that's the
+authoritative, up-to-date source for what a given
 plugin actually does, what it needs, and any tool-specific quirks, not
 this skill file. Where an example names a specific plugin, treat it as
 illustrative of the pattern, not a hardcoded requirement that plugin be
@@ -39,8 +40,9 @@ the final artifact-collection step.
   named (e.g. `api.example.com` discovered while enumerating `example.com`)
   or the user confirms it explicitly.
 - Three categories of plugin need explicit confirmation before running,
-  not just being "in scope" — check `list_plugins`' descriptions for
-  which installed plugins match any pattern (don't assume from a tool's
+  not just being "in scope" - check each candidate plugin's full
+  description (`describe_plugin`; the `list_plugins` summary is only its
+  first sentence) for whether it matches any pattern (don't assume from a tool's
   name alone, and don't assume these are the only categories that could
   ever need this treatment):
   - **Anything that performs a live, authenticated/credentialed action
@@ -54,7 +56,7 @@ the final artifact-collection step.
     named engagement (a hostname/org/net-range filter, never a bare
     keyword), and any result outside that scope must be disregarded, not
     investigated further. If a plugin's own description says its queries
-    cost real, per-call money/credits (check `list_plugins` — don't
+    cost real, per-call money/credits (check `describe_plugin` - don't
     assume), that's an added reason beyond scope: propose the specific
     query text to the operator and only run the exact one they confirm,
     rather than running several exploratory queries of your own
@@ -83,18 +85,26 @@ the final artifact-collection step.
 
 ## 1. Tool surface
 
-- `list_plugins` — every installed plugin's manifest: description, declared
-  `options`/`arguments`, and its `docker.timeout_seconds`. Call this once at
-  the start of an engagement and use it to decide which installed plugin(s)
-  fill each role in §2 — the installed set varies per instance and changes
-  over time, so don't assume any specific tool is (or isn't) present.
+- `list_plugins` - a compact catalog of every installed plugin: `name`, a
+  one-sentence `summary`, `timeout_seconds`, `required_inputs`, and its
+  declared `secrets` with whether each is `configured`. Call this once at
+  the start of an engagement and use it to shortlist which installed
+  plugin(s) fill each role in §2 - the installed set varies per instance
+  and changes over time, so don't assume any specific tool is (or isn't)
+  present.
+- `describe_plugin` - one plugin's full manifest: complete `description`,
+  every declared `option`/`argument` with its own description and default,
+  and its Docker policy. **Call this for every plugin before its first run
+  in an engagement**: the summary is only the description's first
+  sentence, and the rest is where a plugin documents confirmation
+  requirements (§0), per-query costs, chaining, and tunables.
 - `run_plugin` — run one plugin, block until it finishes, return the result
   inline (including `stdout_preview`/`stderr_preview` and the artifact file
   list). Use only for genuinely short tools.
 - `start_plugin` / `plugin_status` / `plugin_cancel` — run a plugin
   asynchronously and poll for completion. **Prefer this over `run_plugin`
-  for anything with `docker.timeout_seconds` above roughly 60s** (from
-  `list_plugins`'s output) — see §3 on parallelism, which is where most of
+  for anything with `timeout_seconds` above roughly 60s** (from
+  `list_plugins`) - see §3 on parallelism, which is where most of
   the time savings in this skill actually come from.
 - `list_runs_by_target` — every past run recorded against a target string,
   most recent first, including each run's exact `input_json` (the same
@@ -133,14 +143,14 @@ the final artifact-collection step.
 - Some plugins accept `input_run_id`, chaining one run's staged input
   directory into another's `/input` mount — e.g. a URL/dependency-fetching
   plugin feeding an offline scanner, or a screenshot plugin feeding a
-  sanitization/OCR follow-up. Check `list_plugins`' declared options to
-  see which installed plugins support this and which pairings actually
+  sanitization/OCR follow-up. Check `describe_plugin`'s declared options
+  to see which installed plugins support this and which pairings actually
   make sense together — a plugin that expects chained input usually
   documents what it wants in its own description.
 - Some plugins declare `secrets` — a persistent credential like an API key,
   configured server-side, never supplied by you — and `list_plugins`
   reports each one's `configured: true/false`. Check this before planning
-  to use any plugin `list_plugins` shows has declared secrets; one with a
+  to use any plugin that declares secrets; one with a
   missing required secret fails immediately, before any container runs, so
   it's worth knowing upfront rather than discovering it mid-engagement.
 
@@ -295,8 +305,8 @@ plugin could produce it.
 
 Several installed plugins can actively fuzz for the classic high-impact
 bug classes (SQL injection, XSS, SSRF, command injection, and related)
-rather than only matching known signatures — check `list_plugins` for
-these. Every one of them sends genuinely attack-shaped payloads as part
+rather than only matching known signatures - check `list_plugins` and
+`describe_plugin` for these. Every one of them sends genuinely attack-shaped payloads as part
 of detection, the same §0 category already covered above, so only use
 one where the engagement's scope already covers this kind of active
 testing. Default to whatever a given plugin's own description calls its
@@ -346,7 +356,7 @@ built from.
   output (discovered hosts), not a guess at what Phase 1 might find.
 - **Poll, don't busy-wait.** Space out `plugin_status` calls rather than
   calling it in a tight loop; most of these tools run for minutes, not
-  seconds (`list_plugins`' `docker.timeout_seconds` is a ceiling, not an
+  seconds (`list_plugins`' `timeout_seconds` is a ceiling, not an
   estimate, but it's the best signal you have for how long to expect to
   wait).
 - **A `job_id` outlives your connection, but not the server.** If the MCP
@@ -355,7 +365,7 @@ built from.
   the finished job aged out; don't blindly rerun the plugin. Look it up
   with `list_runs_by_target` first: a finished run is there with its
   status and artifacts. A run still shown as `running` well past its
-  `docker.timeout_seconds` was interrupted by a restart and will never
+  `timeout_seconds` was interrupted by a restart and will never
   finish, so that one is safe to run again.
 - **Check `list_runs_by_target` before, not after.** Discovering
   five minutes in that a plugin already ran against this exact target
@@ -376,7 +386,7 @@ built from.
   information isn't "thorough," it's noise.
 - **Match concurrency/rate/timing options to what the target and
   engagement actually need, not just the manifest default.** Several
-  plugins expose real tunables for exactly this — check `list_plugins`'
+  plugins expose real tunables for exactly this - check `describe_plugin`'s
   declared options for threads/concurrency/jobs/rate-limit/timeout/delay-
   shaped fields, and read a plugin's own description for any built-in
   evasion presets it documents. Turn these down for a small or fragile
@@ -408,7 +418,7 @@ covering, per in-scope target:
   vulnerabilities, notable content-discovery/API-route results, and
   anything else that stood out. For any plugin whose own description
   says its default reports both flagged findings and a fuller enumerated
-  list (check `list_plugins`), report both separately — the fuller list
+  list (check `describe_plugin`), report both separately - the fuller list
   is coverage, not a finding on its own, but worth including so a human
   reviewer can follow up on anything the tool's own database didn't
   catch.

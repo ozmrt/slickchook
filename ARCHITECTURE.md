@@ -91,8 +91,8 @@ session carried in an `Mcp-Session-Id` header.
 ================================================================================
 
   MCP client
-     - holds the tool schema (list_plugins, run_plugin, start_plugin /
-       plugin_status / plugin_cancel, list_runs_by_target,
+     - holds the tool schema (list_plugins, describe_plugin, run_plugin,
+       start_plugin / plugin_status / plugin_cancel, list_runs_by_target,
        purge_runs_by_target, list_run_artifacts / read_artifact, ...)
      - has no direct network path to Docker, the plugin containers, or
        Postgres - the MCP interface is the ENTIRE surface it can reach

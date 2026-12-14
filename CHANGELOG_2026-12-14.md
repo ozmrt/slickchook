@@ -159,3 +159,37 @@
     deliberately shared across sessions (reconnect-safe, not per-subject,
     in line with SC-012).
   - Version bumped to 0.4.1 because the `.deb` ships `RUNNER.md`.
+
+- Fixed MCP clients being unable to enumerate plugins: `list_plugins`
+  returned every installed plugin's full manifest, about 197 KB (~50,000
+  tokens) for the 36 plugins deployed here and growing with each new one.
+  That is past what MCP clients accept as one tool result (Claude Code's
+  default limit is 25,000 tokens; others truncate), so a client either
+  rejected the result or saw only part of the list. Not caused by the
+  Streamable HTTP migration: the handshake and `tools/list` worked, and
+  the payload was the same size before it.
+  - `list_plugins` now returns a compact catalog: `name`, `summary` (the
+    description's first sentence, capped at 300 characters), and
+    `timeout_seconds`, `required_inputs`, and `secrets` (env var, required,
+    configured). About 22 KB (~5,300 tokens) for all 58 plugins in the repo.
+  - New `describe_plugin` tool returns one plugin's full manifest (the old
+    per-plugin `list_plugins` entry). The largest, `nmap` with 87 options,
+    is ~27 KB (~7,000 tokens). An unknown name returns an `invalid_params`
+    error pointing back to `list_plugins`.
+  - `SKILL.md` updated to match: shortlist with `list_plugins`, then call
+    `describe_plugin` for every plugin before its first run, since the
+    full description is where plugins document confirmation requirements
+    (§0), per-query costs, chaining, and tunables. `timeout_seconds` is now
+    a top-level catalog field. Also `PLUGINS.md` (a description's first
+    sentence is now what clients choose by), `PLUGIN_WORKFLOW.md`,
+    `RUNNER.md`, `README.md`, `ARCHITECTURE.md`.
+  - Four new tests: sentence splitting (abbreviations such as `e.g.`,
+    lowercase continuations, whitespace), the length cap at a word and
+    character boundary, and a per-plugin size budget for the catalog built
+    from the repo's real manifests. Verified end to end with the new binary
+    on a scratch port against a throwaway PostgreSQL: `tools/list` shows
+    11 tools, and the `list_plugins` catalog, `describe_plugin nmap`, the
+    unknown-plugin error and the secret `configured` flag all behave as
+    described.
+  - Version bumped to 0.4.2. Reload `SKILL.md` into MCP clients after
+    upgrading.
