@@ -211,6 +211,8 @@ const MIGRATIONS: &[(i32, &str)] = &[
 
 /// Advisory-lock key serializing `init_schema` across every connection to
 /// the database (an arbitrary constant: the ASCII bytes of "slkchook").
+/// `scripts/migrate-postgres.sh` takes the same lock and must use the same
+/// value (8317140686544531307).
 const SCHEMA_LOCK_KEY: i64 = 0x736c_6b63_686f_6f6b;
 
 async fn apply_migrations(client: &mut Client) -> Result<(), tokio_postgres::Error> {
@@ -526,6 +528,38 @@ mod tests {
             .iter()
             .map(|row| row.get(0))
             .collect()
+    }
+
+    /// `MIGRATIONS` must list exactly the files in `migrations/postgres/`,
+    /// numbered by their `NNN_` prefix, in order: a file left out would
+    /// never be applied by the service (though `migrate-postgres.sh` would
+    /// apply it), and the lock key must match the script's.
+    #[test]
+    fn migrations_match_the_migration_files_and_script() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations/postgres");
+        let mut files: Vec<(i32, String)> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.ends_with(".sql"))
+            .map(|name| {
+                (
+                    name[..3].parse().unwrap(),
+                    std::fs::read_to_string(dir.join(&name)).unwrap(),
+                )
+            })
+            .collect();
+        files.sort();
+        let listed: Vec<(i32, String)> = super::MIGRATIONS
+            .iter()
+            .map(|(version, sql)| (*version, (*sql).to_string()))
+            .collect();
+        assert_eq!(listed, files);
+
+        let script = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/migrate-postgres.sh"),
+        )
+        .unwrap();
+        assert!(script.contains(&format!("SCHEMA_LOCK_KEY={}", super::SCHEMA_LOCK_KEY)));
     }
 
     /// A database from before `schema_migrations` existed, holding a

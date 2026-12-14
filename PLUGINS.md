@@ -390,6 +390,11 @@ DATABASE_URL='postgresql://user:password@host/db' \
   ./scripts/migrate-postgres.sh
 ```
 
+It applies only migrations not yet recorded in `schema_migrations`, under
+the same lock the service uses, so it is safe to re-run; the service also
+applies pending migrations itself at startup, so this is only needed when
+migrating with a different, more privileged role than the service's.
+
 The automated Ubuntu installer provisions a local least-privilege role and
 database named `slickchook_db` and writes the resulting `DATABASE_URL` to
 `/etc/slickchook/postgres.env` automatically; see `RUNNER.md`.

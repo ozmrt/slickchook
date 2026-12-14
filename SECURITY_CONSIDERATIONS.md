@@ -977,8 +977,14 @@ database holding one cancelled row. Fixed in 0.4.3:
   Verified end to end: the 0.4.3 binary started twice against an untracked
   database holding four cancelled runs, applying migrations 1-3 on the
   first start and nothing on the second.
+- `scripts/migrate-postgres.sh` (for migrating with a separate, more
+  privileged role) now uses the same `schema_migrations` table and
+  advisory lock instead of re-applying every file, and a test keeps the
+  service's `MIGRATIONS` list in step with the files and the script's
+  lock key, so the two migration paths can't drift.
 
-The live `plugin_cancel` → `docker ps` check above is still outstanding.
+See `changelog/2026-12-14.md` (schema migration tracking entry). The live
+`plugin_cancel` → `docker ps` check above is still outstanding.
 
 ## Reporting and maintenance
 
