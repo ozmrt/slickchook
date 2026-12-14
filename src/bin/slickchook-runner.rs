@@ -82,17 +82,14 @@ where
 /// buffering. Both streams are read concurrently with the child's own
 /// execution (required, not an optimization: reading them sequentially could
 /// deadlock if the child fills one pipe while blocked writing to the other).
-async fn run_with_bounded_output(mut command: Command, max_bytes: usize) -> io::Result<BoundedOutput> {
+async fn run_with_bounded_output(
+    mut command: Command,
+    max_bytes: usize,
+) -> io::Result<BoundedOutput> {
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = command.spawn()?;
-    let stdout = child
-        .stdout
-        .take()
-        .expect("stdout was configured as piped");
-    let stderr = child
-        .stderr
-        .take()
-        .expect("stderr was configured as piped");
+    let stdout = child.stdout.take().expect("stdout was configured as piped");
+    let stderr = child.stderr.take().expect("stderr was configured as piped");
 
     let ((stdout_bytes, stdout_truncated), (stderr_bytes, stderr_truncated), status) = tokio::try_join!(
         read_capped(stdout, max_bytes),
@@ -627,9 +624,7 @@ mod tests {
         ));
         assert!(!is_valid_container_name_to_kill("slickchook-"));
         assert!(!is_valid_container_name_to_kill("not-slickchook-abc123"));
-        assert!(!is_valid_container_name_to_kill(
-            "slickchook-abc; rm -rf /"
-        ));
+        assert!(!is_valid_container_name_to_kill("slickchook-abc; rm -rf /"));
         assert!(!is_valid_container_name_to_kill("other-container"));
         assert!(!is_valid_container_name_to_kill(""));
     }

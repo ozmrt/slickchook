@@ -58,6 +58,18 @@
   copy of `plugins/`, which takes effect on the next full package
   reinstall.
 
+- Cleared the remaining `cargo clippy --all-targets` and `cargo fmt --check`
+  findings outside `src/main.rs` (whose own clippy and fmt findings are fixed
+  by the Streamable HTTP migration PR, which already rewrites that file).
+  - `src/plugin_manager.rs`: new `RunIdHook` type alias for the run-id
+    callback (`type_complexity`); collapsed the asset `source` validation
+    into one `if let ... &&` (`collapsible_if`); built the test
+    `DockerPolicy` with struct-update syntax (`field_reassign_with_default`).
+  - `rustfmt` drift in `src/plugin_manager.rs`, `src/storage.rs`, and
+    `src/bin/slickchook-runner.rs`.
+  - No behavior change, so no version bump and no reinstall needed. Verified:
+    `cargo build --locked --release --bins`, `cargo test --lib` (17/17),
+    `--bin slickchook` (2/2), `--bin slickchook-runner` (6/6).
 - Migrated the MCP server from the deprecated SSE transport to MCP's
   Streamable HTTP transport, resolving SC-016 (the `rmcp` DNS-rebinding
   advisory GHSA-89vp-x53w-74fx, whose fix only exists in `rmcp` releases
