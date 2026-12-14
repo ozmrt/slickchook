@@ -12,7 +12,8 @@ tools, not a general-purpose shell.
 
 **Two-binary privilege split.** `slickchook` is the long-running,
 unprivileged MCP server (Rust, [`rmcp`](https://crates.io/crates/rmcp) over
-SSE) and never touches Docker directly. `slickchook-runner` is a separate
+MCP's Streamable HTTP transport, served at `/mcp`) and never touches Docker
+directly. `slickchook-runner` is a separate
 binary installed `root:docker` with the setgid bit set — the only process
 with Docker socket access. The server invokes it as a subprocess per run
 with structured argv, never a shell, so there is no command-injection

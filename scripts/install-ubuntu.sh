@@ -278,13 +278,19 @@ fi
 # reverse_proxy targets slickchook's bind_addr default (127.0.0.1:8080, set
 # above when CONFIG_PATH is first created). If bind_addr is later customized
 # in ${CONFIG_PATH}, update this target to match.
+# header_up Host rewrites Host to the loopback upstream: slickchook's
+# Streamable HTTP transport only accepts loopback Host values (its
+# DNS-rebinding defense, see SECURITY_CONSIDERATIONS.md SC-016), and this
+# site block has already matched the real public hostname by this point.
 cat > "${CADDYFILE}" <<EOF
 {
   auto_https off
 }
 ${CADDY_HOSTNAME}:${CADDY_LISTEN_PORT} {
   tls ${CADDY_TLS_DIR}/server.crt ${CADDY_TLS_DIR}/server.key
-  reverse_proxy 127.0.0.1:8080
+  reverse_proxy 127.0.0.1:8080 {
+    header_up Host {upstream_hostport}
+  }
 }
 EOF
 systemctl enable --now caddy.service
@@ -298,8 +304,8 @@ trap - EXIT
 
 echo "Slickchook installed successfully."
 stat -c '%A %a %U:%G %n' "${INSTALL_DIR}/slickchook-runner"
-echo "MCP endpoint (local, plaintext): http://127.0.0.1:8080/sse"
-echo "MCP endpoint (via Caddy, TLS):   https://${CADDY_HOSTNAME}:${CADDY_LISTEN_PORT}/sse"
+echo "MCP endpoint (local, plaintext): http://127.0.0.1:8080/mcp"
+echo "MCP endpoint (via Caddy, TLS):   https://${CADDY_HOSTNAME}:${CADDY_LISTEN_PORT}/mcp"
 echo "Connecting clients must resolve '${CADDY_HOSTNAME}' to this host (e.g. via"
 echo "/etc/hosts or DNS) and trust exactly this certificate -- not a shared CA"
 echo "or the system trust store -- pinned at provisioning time, not on first use:"

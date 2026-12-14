@@ -1,10 +1,12 @@
 use anyhow::Result;
 use rmcp::{
     ServerHandler,
-    handler::server::tool::{Parameters, ToolRouter},
+    handler::server::{router::tool::ToolRouter, wrapper::Parameters},
     model::*,
     schemars, tool, tool_handler, tool_router,
-    transport::sse_server::SseServer,
+    transport::streamable_http_server::{
+        StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
+    },
 };
 use serde::Deserialize;
 use slickchook::plugin_manager::{ArtifactContent, PluginManager};
@@ -12,6 +14,7 @@ use slickchook::storage::DatabaseTls;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use std::{collections::HashMap, sync::Mutex};
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 /// How long a finished async job's status/result stays queryable via
@@ -35,7 +38,7 @@ fn job_retention() -> Duration {
 /// without ever polling/cancelling them doesn't grow this map forever. An
 /// entry still `running` (`finished_at: None`) is never evicted here
 /// regardless of age.
-fn spawn_job_sweeper(jobs: Arc<Mutex<HashMap<String, (Arc<Mutex<JobState>>, tokio::task::AbortHandle)>>>) {
+fn spawn_job_sweeper(jobs: JobMap) {
     let retention = job_retention();
     let sweep_interval = Duration::from_secs(60).min(retention).max(Duration::from_secs(1));
     tokio::spawn(async move {
@@ -122,13 +125,25 @@ struct ReconServer {
     /// `start_plugin` had inserted it, silently discard its own result, and
     /// leave a permanent dangling "running" entry behind (see
     /// SECURITY_REVIEW_2026-10-20.md's R9).
-    jobs: Arc<Mutex<HashMap<String, (Arc<Mutex<JobState>>, tokio::task::AbortHandle)>>>,
+    ///
+    /// Shared by every `ReconServer` instance rather than owned by one: the
+    /// Streamable HTTP transport builds a fresh instance per MCP session, and
+    /// per *request* for clients negotiating the sessionless `2026-07-28`
+    /// protocol version. A per-instance map would make `plugin_status` /
+    /// `plugin_cancel` unable to find a job started by any earlier request or
+    /// session (and a per-instance sweeper would leak one task per request).
+    /// This does not widen any trust boundary: every MCP caller is already
+    /// equally trusted (no per-caller authorization exists yet, SC-012), and
+    /// job IDs are random UUIDs.
+    jobs: JobMap,
 }
 
+type JobMap = Arc<Mutex<HashMap<String, (Arc<Mutex<JobState>>, tokio::task::AbortHandle)>>>;
+
 impl ReconServer {
-    fn new(plugin_manager: Arc<PluginManager>) -> Self {
-        let jobs = Arc::new(Mutex::new(HashMap::new()));
-        spawn_job_sweeper(Arc::clone(&jobs));
+    /// `jobs` must be the single process-wide map created (and swept, via
+    /// `spawn_job_sweeper`) once in `main` - see the field's own comment.
+    fn new(plugin_manager: Arc<PluginManager>, jobs: JobMap) -> Self {
         Self {
             tool_router: Self::tool_router(),
             plugin_manager,
@@ -365,39 +380,31 @@ impl ReconServer {
             let text = serde_json::to_string_pretty(&metadata)
                 .map_err(|error| rmcp::ErrorData::internal_error(error.to_string(), None))?;
             return Ok(CallToolResult::success(vec![
-                Content::text(text),
-                Content::image(image_data, mime_type),
+                ContentBlock::text(text),
+                ContentBlock::image(image_data, mime_type),
             ]));
         }
 
         let text = serde_json::to_string_pretty(&content)
             .map_err(|error| rmcp::ErrorData::internal_error(error.to_string(), None))?;
-        Ok(CallToolResult::success(vec![Content::text(text)]))
+        Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
     }
 }
 
 #[tool_handler]
 impl ServerHandler for ReconServer {
-    fn get_info(&self) -> ServerInfo {
+    fn get_info(&self) -> ServerConfig {
         server_info()
     }
 }
 
-fn server_info() -> ServerInfo {
-    ServerInfo {
-        capabilities: ServerCapabilities::builder().enable_tools().build(),
-        // `Implementation::default()` reports rmcp's own crate name/version (its
-        // `env!()` calls resolve at rmcp's build time, not ours), so it has to be
-        // set explicitly here to identify this server rather than the library.
-        server_info: Implementation {
-            name: "slickchook".into(),
-            version: env!("CARGO_PKG_VERSION").into(),
-        },
-        instructions: Some(
-            "HTTP MCP server for running recon plugins via JSON input/output.".into(),
-        ),
-        ..Default::default()
-    }
+fn server_info() -> ServerConfig {
+    ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        // `Implementation::default()`/`from_build_env()` report rmcp's own
+        // crate name/version (its `env!()` calls resolve at rmcp's build
+        // time, not ours), so this server's identity is set explicitly.
+        .with_server_info(Implementation::new("slickchook", env!("CARGO_PKG_VERSION")))
+        .with_instructions("HTTP MCP server for running recon plugins via JSON input/output.")
 }
 
 #[derive(Debug, Deserialize)]
@@ -465,18 +472,80 @@ fn main() -> anyhow::Result<()> {
     )?);
 
     runtime.block_on(async move {
-        let service_plugin_manager = Arc::clone(&plugin_manager);
-        let _ct = SseServer::serve(bind_addr.parse()?)
-            .await?
-            .with_service(move || ReconServer::new(Arc::clone(&service_plugin_manager)));
+        let jobs: JobMap = Arc::new(Mutex::new(HashMap::new()));
+        spawn_job_sweeper(Arc::clone(&jobs));
 
-        println!("MCP SSE server running at http://{}/sse", bind_addr);
-        println!("Press Ctrl+C to stop.");
+        let shutdown = CancellationToken::new();
+        let router = build_router(plugin_manager, jobs, shutdown.child_token());
+        let listener = tokio::net::TcpListener::bind(&bind_addr).await?;
 
-        tokio::signal::ctrl_c().await?;
+        println!("MCP Streamable HTTP server running at http://{bind_addr}{MCP_PATH}");
+
+        axum::serve(listener, router)
+            .with_graceful_shutdown(async move {
+                wait_for_shutdown_signal().await;
+                shutdown.cancel();
+            })
+            .await?;
 
         Ok(())
     })
+}
+
+/// Path the MCP Streamable HTTP endpoint is served at.
+const MCP_PATH: &str = "/mcp";
+
+/// Transport-level security settings for the Streamable HTTP endpoint.
+///
+/// - `Host`: rmcp's default allowlist (`localhost`, `127.0.0.1`, `::1`, any
+///   port) is kept deliberately. This is the DNS-rebinding defense from
+///   GHSA-89vp-x53w-74fx (SC-016): a browser tricked into reaching the
+///   loopback listener via a rebound attacker-controlled name sends that name
+///   as `Host` and is rejected with 403. The Caddy front-end rewrites `Host`
+///   to its loopback upstream (`header_up Host {upstream_hostport}`) after its
+///   own hostname-scoped site block has already matched the real public
+///   hostname, so legitimate traffic always arrives with a loopback `Host`.
+/// - `Origin`: every request that carries an `Origin` header is rejected.
+///   MCP clients are not browsers and don't send one; a browser always does
+///   on a cross-origin POST, so this closes the browser-as-confused-deputy
+///   path independently of the `Host` check.
+fn mcp_http_config(shutdown: CancellationToken) -> StreamableHttpServerConfig {
+    StreamableHttpServerConfig::default()
+        .enforce_origin_validation()
+        .with_cancellation_token(shutdown)
+}
+
+fn build_router(
+    plugin_manager: Arc<PluginManager>,
+    jobs: JobMap,
+    shutdown: CancellationToken,
+) -> axum::Router {
+    let service = StreamableHttpService::new(
+        move || Ok(ReconServer::new(Arc::clone(&plugin_manager), Arc::clone(&jobs))),
+        LocalSessionManager::default().into(),
+        mcp_http_config(shutdown),
+    );
+    axum::Router::new().route_service(MCP_PATH, service)
+}
+
+/// Resolves on SIGINT (Ctrl+C, interactive runs) or SIGTERM (what systemd
+/// sends on `systemctl stop`/`restart`), so both shut down gracefully.
+async fn wait_for_shutdown_signal() {
+    let sigterm = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut signal) => {
+                signal.recv().await;
+            }
+            Err(error) => {
+                tracing::warn!(%error, "failed to install SIGTERM handler");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        _ = sigterm => {}
+    }
 }
 
 #[cfg(test)]
@@ -502,5 +571,98 @@ mod tests {
         assert!(router.has_route("purge_runs_by_target"));
         assert!(router.has_route("list_run_artifacts"));
         assert!(router.has_route("read_artifact"));
+    }
+
+    /// Minimal handler so the transport layer (`mcp_http_config` plus the
+    /// same `StreamableHttpService` wiring `build_router` uses) can be
+    /// exercised without a PostgreSQL-backed `PluginManager`.
+    #[derive(Clone)]
+    struct StubServer;
+
+    impl ServerHandler for StubServer {
+        fn get_info(&self) -> ServerConfig {
+            server_info()
+        }
+    }
+
+    fn stub_router() -> axum::Router {
+        let service = StreamableHttpService::new(
+            || Ok(StubServer),
+            LocalSessionManager::default().into(),
+            mcp_http_config(CancellationToken::new()),
+        );
+        axum::Router::new().route_service(MCP_PATH, service)
+    }
+
+    fn initialize_request(host: &str, origin: Option<&str>) -> axum::http::Request<axum::body::Body> {
+        let body = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "test", "version": "0"}
+            }
+        });
+        let mut builder = axum::http::Request::post(MCP_PATH)
+            .header("host", host)
+            .header("content-type", "application/json")
+            .header("accept", "application/json, text/event-stream");
+        if let Some(origin) = origin {
+            builder = builder.header("origin", origin);
+        }
+        builder.body(axum::body::Body::from(body.to_string())).unwrap()
+    }
+
+    async fn status_for(host: &str, origin: Option<&str>) -> axum::http::StatusCode {
+        use tower::ServiceExt;
+        stub_router()
+            .oneshot(initialize_request(host, origin))
+            .await
+            .unwrap()
+            .status()
+    }
+
+    #[tokio::test]
+    async fn accepts_loopback_host_as_rewritten_by_caddy() {
+        // What Caddy's `header_up Host {upstream_hostport}` sends upstream.
+        assert_eq!(status_for("127.0.0.1:8080", None).await, axum::http::StatusCode::OK);
+        assert_eq!(status_for("localhost:8080", None).await, axum::http::StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn rejects_non_loopback_host_dns_rebinding() {
+        // A browser reaching the loopback listener through a rebound
+        // attacker-controlled name carries that name as Host (SC-016).
+        assert_eq!(
+            status_for("attacker.example:8080", None).await,
+            axum::http::StatusCode::FORBIDDEN
+        );
+        // The public hostname is only ever accepted by Caddy's site block,
+        // never directly by this listener.
+        assert_eq!(status_for("slickchook:8443", None).await, axum::http::StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn rejects_any_browser_origin() {
+        for origin in ["https://attacker.example", "http://127.0.0.1:8080", "null"] {
+            assert_eq!(
+                status_for("127.0.0.1:8080", Some(origin)).await,
+                axum::http::StatusCode::FORBIDDEN,
+                "origin {origin} should be rejected"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn legacy_sse_endpoint_is_gone() {
+        use tower::ServiceExt;
+        let request = axum::http::Request::get("/sse")
+            .header("host", "127.0.0.1:8080")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let response = stub_router().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), axum::http::StatusCode::NOT_FOUND);
     }
 }
