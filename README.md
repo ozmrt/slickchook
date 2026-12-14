@@ -128,13 +128,15 @@ Slickchook is under active development. See
 [`ROADMAP.md`](ROADMAP.md) for planned work — multi-stage recon
 orchestration, a safer static-analysis pipeline, and a multi-client MCP
 deployment (PostgreSQL-backed sessions, Streamable HTTP, OAuth 2.1) — and
-the dated `CHANGELOG_*.md` files for a record of what has shipped.
+the dated files in [`changelog/`](changelog/README.md) for a record of what
+has shipped.
 
 `slickchook --version` / `slickchook-runner --version` report the running
 binary's version (from `Cargo.toml`); an MCP client sees the same value in
 `initialize`'s `serverInfo.version`. There's no other release/tagging
-process — the dated changelogs are the authoritative record of what shipped
-when.
+process - the dated changelogs are the authoritative record of what shipped
+when, and [`changelog/README.md`](changelog/README.md) maps each version to
+the day it was introduced.
 
 ## Getting started
 
