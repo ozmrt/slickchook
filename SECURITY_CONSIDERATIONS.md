@@ -952,6 +952,40 @@ Still needs the same live re-check that caught the original bug: cancel
 another real running container and confirm via `docker ps` that it's
 actually gone this time, not just that the database says `cancelled`.
 
+**Addendum, 2026-12-14**: the Postgres-backed test above had still never
+run (it skips without `TEST_POSTGRES_URL`). Run against a real PostgreSQL,
+it failed, and so did the service: `init_schema` re-ran every migration on
+every start, and `002_add_run_target.sql` re-added the status `CHECK`
+constraint *without* `cancelled`, re-validating existing rows. So once any
+run had been recorded as `cancelled`, the next service start failed with
+`check constraint "plugin_runs_status_check" ... is violated by some row`
+and systemd's `Restart=on-failure` kept retrying: a self-inflicted denial
+of service triggered by any MCP caller cancelling one job, surfacing at the
+next restart or upgrade. Reproduced with the 0.4.2 binary against a
+database holding one cancelled row. Fixed in 0.4.3:
+
+- Migrations are now tracked in a `schema_migrations` table and each is
+  applied exactly once, in one transaction under a PostgreSQL advisory
+  lock (concurrent starts serialize instead of racing on the same DDL,
+  which also made the Postgres-backed tests fail intermittently).
+- `002`'s constraint now also allows `cancelled`, because a database
+  created before `schema_migrations` existed still runs every migration
+  once more on its first 0.4.3 start.
+- New tests: an untracked database with a cancelled run initializes and
+  then restarts cleanly (fails with the old `002`), and four concurrent
+  `init_schema` calls each succeed with every migration applied once.
+  Verified end to end: the 0.4.3 binary started twice against an untracked
+  database holding four cancelled runs, applying migrations 1-3 on the
+  first start and nothing on the second.
+- `scripts/migrate-postgres.sh` (for migrating with a separate, more
+  privileged role) now uses the same `schema_migrations` table and
+  advisory lock instead of re-applying every file, and a test keeps the
+  service's `MIGRATIONS` list in step with the files and the script's
+  lock key, so the two migration paths can't drift.
+
+See `changelog/2026-12-14.md` (schema migration tracking entry). The live
+`plugin_cancel` → `docker ps` check above is still outstanding.
+
 ## Reporting and maintenance
 
 For every new concern, assign an `SC-NNN` identifier, record its status and

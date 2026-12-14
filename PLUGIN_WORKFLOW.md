@@ -75,6 +75,11 @@ cargo build --locked --release --bins
 cargo test --lib
 ```
 
+For any change touching storage, migrations, or run recording, also run
+`cargo test --lib` with `TEST_POSTGRES_URL` pointing at a throwaway
+PostgreSQL database (see `README.md`'s development section): without it
+the Postgres-backed tests skip silently and still count as passing.
+
 `cargo test --lib` includes a manifest-scanning test that parses every
 plugin directory under `plugins/` - a malformed or schema-invalid TOML
 file fails the whole suite, so this alone catches a large class of

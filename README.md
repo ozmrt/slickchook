@@ -174,7 +174,13 @@ cargo test
 
 Storage-layer tests require a reachable PostgreSQL instance: set
 `TEST_POSTGRES_URL` to a database the test suite can create and drop tables
-in, or that test is skipped. The `database_tls = "require"` path has its own
+in, or those tests are skipped *and still reported as passing*. Run them
+before any change touching storage or migrations; a throwaway local
+instance is enough (`initdb` into a temporary directory, `pg_ctl start`
+on a spare port, `createdb`). Schema changes go in a new numbered file
+under `migrations/postgres/`, added to `MIGRATIONS` in `src/storage.rs`;
+each applies once and is recorded in `schema_migrations`, so never edit
+one that has shipped. The `database_tls = "require"` path has its own
 test, gated on `TEST_POSTGRES_TLS_URL` (a TLS-enabled PostgreSQL instance),
 `TEST_POSTGRES_TLS_CA` (PEM file with that server's certificate), and
 `TEST_POSTGRES_TLS_UNRELATED_CA` (any other PEM cert, used to prove

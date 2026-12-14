@@ -195,6 +195,60 @@ pub struct PostgresStore {
     pub artifacts_root: std::path::PathBuf,
 }
 
+/// Every schema migration, by version, in the order they must apply. Never
+/// edit or renumber one that has shipped; add a new one instead.
+const MIGRATIONS: &[(i32, &str)] = &[
+    (1, include_str!("../migrations/postgres/001_initial.sql")),
+    (
+        2,
+        include_str!("../migrations/postgres/002_add_run_target.sql"),
+    ),
+    (
+        3,
+        include_str!("../migrations/postgres/003_cancellable_runs.sql"),
+    ),
+];
+
+/// Advisory-lock key serializing `init_schema` across every connection to
+/// the database (an arbitrary constant: the ASCII bytes of "slkchook").
+/// `scripts/migrate-postgres.sh` takes the same lock and must use the same
+/// value (8317140686544531307).
+const SCHEMA_LOCK_KEY: i64 = 0x736c_6b63_686f_6f6b;
+
+async fn apply_migrations(client: &mut Client) -> Result<(), tokio_postgres::Error> {
+    let transaction = client.transaction().await?;
+    transaction
+        .execute("SELECT pg_advisory_xact_lock($1)", &[&SCHEMA_LOCK_KEY])
+        .await?;
+    transaction
+        .batch_execute(
+            "CREATE TABLE IF NOT EXISTS schema_migrations (\
+                version INTEGER PRIMARY KEY, \
+                applied_at TIMESTAMPTZ NOT NULL DEFAULT now())",
+        )
+        .await?;
+    let applied: Vec<i32> = transaction
+        .query("SELECT version FROM schema_migrations", &[])
+        .await?
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    for (version, sql) in MIGRATIONS {
+        if applied.contains(version) {
+            continue;
+        }
+        transaction.batch_execute(sql).await?;
+        transaction
+            .execute(
+                "INSERT INTO schema_migrations (version) VALUES ($1)",
+                &[version],
+            )
+            .await?;
+        tracing::info!(version, "applied schema migration");
+    }
+    transaction.commit().await
+}
+
 impl PostgresStore {
     pub async fn connect(
         database_url: &str,
@@ -244,23 +298,23 @@ impl PostgresStore {
         Ok(())
     }
 
+    /// Brings the schema up to date, applying each of `MIGRATIONS` exactly
+    /// once and recording it in `schema_migrations`. Runs in one transaction
+    /// under a transaction-scoped advisory lock, so concurrent callers
+    /// (several processes starting at once, or parallel tests) serialize
+    /// instead of racing on the same DDL, and a failed migration leaves
+    /// nothing half-applied.
     pub async fn init_schema(&self) -> Result<()> {
-        for migration in [
-            include_str!("../migrations/postgres/001_initial.sql"),
-            include_str!("../migrations/postgres/002_add_run_target.sql"),
-            include_str!("../migrations/postgres/003_cancellable_runs.sql"),
-        ] {
-            let result = self.client.read().await.batch_execute(migration).await;
-            match result {
-                Ok(()) => {}
-                Err(error) if error.is_closed() => {
-                    self.reconnect().await?;
-                    self.client.read().await.batch_execute(migration).await?;
-                }
-                Err(error) => return Err(error.into()),
+        let result = apply_migrations(&mut *self.client.write().await).await;
+        match result {
+            Ok(()) => Ok(()),
+            Err(error) if error.is_closed() => {
+                self.reconnect().await?;
+                apply_migrations(&mut *self.client.write().await).await?;
+                Ok(())
             }
+            Err(error) => Err(error.into()),
         }
-        Ok(())
     }
 
     pub async fn resolve_completed_input(&self, run_id: &str) -> Result<std::path::PathBuf> {
@@ -443,6 +497,155 @@ impl PostgresStore {
 
 #[cfg(test)]
 mod tests {
+    /// A connection URL whose tables live in a fresh, empty schema of the
+    /// test database, so a test can shape the schema freely without
+    /// touching other tests' tables.
+    async fn isolated_schema_url(url: &str) -> String {
+        let schema = format!("test_{}", uuid::Uuid::new_v4().simple());
+        let (client, connection) = tokio_postgres::connect(url, tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        tokio::spawn(connection);
+        client
+            .batch_execute(&format!("CREATE SCHEMA {schema}"))
+            .await
+            .unwrap();
+        let separator = if url.contains('?') { '&' } else { '?' };
+        format!("{url}{separator}options=-csearch_path%3D{schema}")
+    }
+
+    async fn applied_versions(store: &super::PostgresStore) -> Vec<i32> {
+        store
+            .client
+            .read()
+            .await
+            .query(
+                "SELECT version FROM schema_migrations ORDER BY version",
+                &[],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.get(0))
+            .collect()
+    }
+
+    /// `MIGRATIONS` must list exactly the files in `migrations/postgres/`,
+    /// numbered by their `NNN_` prefix, in order: a file left out would
+    /// never be applied by the service (though `migrate-postgres.sh` would
+    /// apply it), and the lock key must match the script's.
+    #[test]
+    fn migrations_match_the_migration_files_and_script() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations/postgres");
+        let mut files: Vec<(i32, String)> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.ends_with(".sql"))
+            .map(|name| {
+                (
+                    name[..3].parse().unwrap(),
+                    std::fs::read_to_string(dir.join(&name)).unwrap(),
+                )
+            })
+            .collect();
+        files.sort();
+        let listed: Vec<(i32, String)> = super::MIGRATIONS
+            .iter()
+            .map(|(version, sql)| (*version, (*sql).to_string()))
+            .collect();
+        assert_eq!(listed, files);
+
+        let script = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/migrate-postgres.sh"),
+        )
+        .unwrap();
+        assert!(script.contains(&format!("SCHEMA_LOCK_KEY={}", super::SCHEMA_LOCK_KEY)));
+    }
+
+    /// A database from before `schema_migrations` existed, holding a
+    /// cancelled run, must still start: every migration re-ran on every
+    /// start back then, and the original 002 re-validated existing rows
+    /// against a status list without 'cancelled', so the service refused to
+    /// start after its first cancelled run.
+    #[tokio::test]
+    async fn init_schema_upgrades_an_untracked_database_with_cancelled_runs() {
+        let Ok(url) = std::env::var("TEST_POSTGRES_URL") else {
+            return;
+        };
+        let url = isolated_schema_url(&url).await;
+        let store =
+            super::PostgresStore::connect(&url, std::env::temp_dir(), super::DatabaseTls::Disable)
+                .await
+                .unwrap();
+        {
+            let client = store.client.read().await;
+            client.batch_execute(super::MIGRATIONS[0].1).await.unwrap();
+            client
+                .batch_execute(
+                    "ALTER TABLE plugin_runs DROP CONSTRAINT IF EXISTS plugin_runs_status_check; \
+                     ALTER TABLE plugin_runs ADD CONSTRAINT plugin_runs_status_check \
+                       CHECK (status IN ('running', 'success', 'failed', 'error')); \
+                     ALTER TABLE plugin_runs ADD COLUMN IF NOT EXISTS target TEXT;",
+                )
+                .await
+                .unwrap();
+            client.batch_execute(super::MIGRATIONS[2].1).await.unwrap();
+            client
+                .batch_execute(
+                    "INSERT INTO plugin_runs (run_id, plugin, container, status, input_json, \
+                       artifact_dir, stdout_artifact, stderr_artifact, started_at, finished_at) \
+                     VALUES ('cancelled-run', 't', 't', 'cancelled', '{}', '/x', '/x', '/x', \
+                       '2026-01-01T00:00:00Z', '2026-01-01T00:00:05Z')",
+                )
+                .await
+                .unwrap();
+        }
+
+        store.init_schema().await.unwrap();
+        let expected: Vec<i32> = super::MIGRATIONS
+            .iter()
+            .map(|(version, _)| *version)
+            .collect();
+        assert_eq!(applied_versions(&store).await, expected);
+        // A later start applies nothing and still succeeds.
+        store.init_schema().await.unwrap();
+        assert_eq!(applied_versions(&store).await, expected);
+    }
+
+    /// Several processes initializing the same fresh database at once must
+    /// all succeed, with each migration applied exactly once.
+    #[tokio::test]
+    async fn concurrent_init_schema_applies_each_migration_once() {
+        let Ok(url) = std::env::var("TEST_POSTGRES_URL") else {
+            return;
+        };
+        let url = isolated_schema_url(&url).await;
+        let connect = || {
+            super::PostgresStore::connect(&url, std::env::temp_dir(), super::DatabaseTls::Disable)
+        };
+        let (first, second, third, fourth) = (
+            connect().await.unwrap(),
+            connect().await.unwrap(),
+            connect().await.unwrap(),
+            connect().await.unwrap(),
+        );
+        let results = tokio::join!(
+            first.init_schema(),
+            second.init_schema(),
+            third.init_schema(),
+            fourth.init_schema()
+        );
+        results.0.unwrap();
+        results.1.unwrap();
+        results.2.unwrap();
+        results.3.unwrap();
+        let expected: Vec<i32> = super::MIGRATIONS
+            .iter()
+            .map(|(version, _)| *version)
+            .collect();
+        assert_eq!(applied_versions(&first).await, expected);
+    }
+
     #[tokio::test]
     async fn postgres_store_round_trip_when_configured() {
         let Ok(url) = std::env::var("TEST_POSTGRES_URL") else {
