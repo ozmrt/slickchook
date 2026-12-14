@@ -318,7 +318,8 @@ impl PostgresStore {
     /// caller can flag the leftover directory rather than silently losing
     /// track of it.
     pub async fn delete_runs_by_target(&self, target: &str) -> Result<PurgeSummary> {
-        const SQL: &str = "DELETE FROM plugin_runs WHERE target = $1 RETURNING run_id, artifact_dir";
+        const SQL: &str =
+            "DELETE FROM plugin_runs WHERE target = $1 RETURNING run_id, artifact_dir";
         let params: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[&target];
         let result = self.client.read().await.query(SQL, params).await;
         let rows = match result {
@@ -425,8 +426,7 @@ impl PostgresStore {
     /// result with `cancelled`. Used by `PluginManager::cancel_run` - see
     /// SECURITY_REVIEW_2026-10-20.md's R6.
     pub async fn mark_run_cancelled(&self, run_id: &str, finished_at: &str) -> Result<()> {
-        const SQL: &str =
-            "UPDATE plugin_runs SET status = 'cancelled', finished_at = $2 WHERE run_id = $1 AND status = 'running'";
+        const SQL: &str = "UPDATE plugin_runs SET status = 'cancelled', finished_at = $2 WHERE run_id = $1 AND status = 'running'";
         let params: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[&run_id, &finished_at];
         let result = self.client.read().await.execute(SQL, params).await;
         match result {
@@ -580,7 +580,8 @@ mod tests {
         let Ok(url) = std::env::var("TEST_POSTGRES_URL") else {
             return;
         };
-        let root = std::env::temp_dir().join(format!("slickchook-pg-cancel-{}", uuid::Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("slickchook-pg-cancel-{}", uuid::Uuid::new_v4()));
         let run = root.join("run");
         std::fs::create_dir_all(run.join("input")).unwrap();
         let store = super::PostgresStore::connect(&url, root.clone(), super::DatabaseTls::Disable)
@@ -611,7 +612,9 @@ mod tests {
             .mark_run_cancelled(&run_id, "2026-01-01T00:00:05Z")
             .await
             .unwrap();
-        let rows = store.list_runs_by_target("no-such-target-cancel.example", 1).await;
+        let rows = store
+            .list_runs_by_target("no-such-target-cancel.example", 1)
+            .await;
         assert!(rows.is_ok(), "mark_run_cancelled must not break the store");
 
         // A run that already finished (not `running` anymore) must not be
@@ -641,7 +644,10 @@ mod tests {
             .mark_run_cancelled(&finished_id, "2026-01-01T00:00:05Z")
             .await
             .unwrap();
-        let still_finished = store.list_runs_by_target(&finished_target, 1).await.unwrap();
+        let still_finished = store
+            .list_runs_by_target(&finished_target, 1)
+            .await
+            .unwrap();
         assert_eq!(
             still_finished[0].status, "success",
             "mark_run_cancelled must not overwrite a run that already reached a terminal status"

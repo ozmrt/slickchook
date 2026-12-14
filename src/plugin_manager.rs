@@ -242,6 +242,10 @@ pub struct PluginSecretStatus {
     pub configured: bool,
 }
 
+/// Callback that receives a run's `run_id` as soon as it is assigned, before
+/// the container starts (see `run_plugin_with_input_and_run_id_hook`).
+pub type RunIdHook = Arc<dyn Fn(&str) + Send + Sync>;
+
 #[derive(Debug, Serialize)]
 #[allow(dead_code)]
 pub struct PluginRunResult {
@@ -371,7 +375,7 @@ impl PluginManager {
         plugin_name: &str,
         input: Value,
         input_run_id: Option<&str>,
-        on_run_id: Option<Arc<dyn Fn(&str) + Send + Sync>>,
+        on_run_id: Option<RunIdHook>,
     ) -> Result<PluginRunResult> {
         let plugin = self.plugin(plugin_name)?;
         let missing_secrets = missing_required_secrets(&plugin.manifest);
@@ -909,20 +913,25 @@ fn validate_secret_env_var(env_var: &str) -> Result<()> {
 }
 
 fn validate_asset(asset: &PluginAsset) -> Result<()> {
-    if let Some(source) = &asset.source {
-        if source.is_empty()
+    if let Some(source) = &asset.source
+        && (source.is_empty()
             || source.starts_with('/')
             || source.contains("..")
-            || source.contains('\0')
-        {
-            bail!("asset source `{source}` must be a relative path without `..`");
-        }
+            || source.contains('\0'))
+    {
+        bail!("asset source `{source}` must be a relative path without `..`");
     }
     if asset.dest.is_empty() || !asset.dest.starts_with('/') || asset.dest.contains("..") {
-        bail!("asset dest `{}` must be an absolute path without `..`", asset.dest);
+        bail!(
+            "asset dest `{}` must be an absolute path without `..`",
+            asset.dest
+        );
     }
     if asset.min_size_bytes == 0 {
-        bail!("asset `{}` min_size_bytes must be greater than zero", asset.dest);
+        bail!(
+            "asset `{}` min_size_bytes must be greater than zero",
+            asset.dest
+        );
     }
     Ok(())
 }
@@ -1147,7 +1156,11 @@ fn diagnostic_preview(bytes: &[u8]) -> String {
 /// planted something before exiting - exactly the case this must refuse,
 /// not follow or overwrite (see SECURITY_REVIEW_2026-10-20.md's R3).
 fn write_artifact(path: &Path, bytes: &[u8]) -> Result<()> {
-    let mut file = match fs::OpenOptions::new().create_new(true).write(true).open(path) {
+    let mut file = match fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(path)
+    {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => bail!(
             "refusing to write artifact {}: something already exists at this path (expected a \
@@ -1365,7 +1378,10 @@ mod tests {
         let plugins = scan_plugins(Path::new("plugins")).unwrap();
         let plugin = plugins.get("testssl").unwrap();
 
-        assert_eq!(plugin.manifest.container, "ghcr.io/testssl/testssl.sh:latest");
+        assert_eq!(
+            plugin.manifest.container,
+            "ghcr.io/testssl/testssl.sh:latest"
+        );
         assert_eq!(plugin.manifest.docker.network, "bridge");
         assert!(
             plugin
@@ -1436,8 +1452,10 @@ mod tests {
 
     #[test]
     fn allows_only_net_raw_capability() {
-        let mut policy = DockerPolicy::default();
-        policy.cap_add = vec!["NET_RAW".to_string()];
+        let mut policy = DockerPolicy {
+            cap_add: vec!["NET_RAW".to_string()],
+            ..Default::default()
+        };
         validate_docker_policy(&policy).unwrap();
 
         policy.cap_add = vec!["NET_ADMIN".to_string()];
@@ -1469,7 +1487,9 @@ mod tests {
         // A writable fetcher given a chained `input_run_id` must be refused -
         // this is the exact scenario SECURITY_REVIEW_2026-10-20.md's R5
         // describes (re-running webfetch against a prior run's input tree).
-        assert!(reject_writable_input_chaining("webfetch", &writable, Some("prior-run-id")).is_err());
+        assert!(
+            reject_writable_input_chaining("webfetch", &writable, Some("prior-run-id")).is_err()
+        );
 
         // The same writable plugin with no chaining at all (its own fresh
         // input directory) must still be allowed - this must not break the
@@ -1479,8 +1499,12 @@ mod tests {
         // A read-only consumer chaining onto a prior run - the documented
         // fetch-then-analyze pipeline - must still be allowed.
         assert!(
-            reject_writable_input_chaining("sourcemap-scanner-like-readonly", &read_only, Some("prior-run-id"))
-                .is_ok()
+            reject_writable_input_chaining(
+                "sourcemap-scanner-like-readonly",
+                &read_only,
+                Some("prior-run-id")
+            )
+            .is_ok()
         );
     }
 
@@ -1600,18 +1624,25 @@ mod tests {
     /// refuse outright instead.
     #[test]
     fn write_artifact_refuses_a_dangling_symlink() {
-        let dir = std::env::temp_dir().join(format!("slickchook-wa-dangle-{}", uuid::Uuid::new_v4()));
+        let dir =
+            std::env::temp_dir().join(format!("slickchook-wa-dangle-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let outside_target = dir.join("outside-the-run.txt");
         let planted_link = dir.join("stdout.txt");
         std::os::unix::fs::symlink(&outside_target, &planted_link).unwrap();
-        assert!(!outside_target.exists(), "precondition: link must be dangling");
+        assert!(
+            !outside_target.exists(),
+            "precondition: link must be dangling"
+        );
 
         let result = write_artifact(&planted_link, b"attacker-controlled bytes");
         let outside_was_created = outside_target.exists();
         std::fs::remove_dir_all(&dir).ok();
 
-        assert!(result.is_err(), "expected write_artifact to refuse a dangling symlink");
+        assert!(
+            result.is_err(),
+            "expected write_artifact to refuse a dangling symlink"
+        );
         assert!(
             !outside_was_created,
             "write_artifact must not create the symlink's target outside the run"
@@ -1620,7 +1651,8 @@ mod tests {
 
     #[test]
     fn write_artifact_refuses_an_already_existing_regular_file() {
-        let dir = std::env::temp_dir().join(format!("slickchook-wa-exists-{}", uuid::Uuid::new_v4()));
+        let dir =
+            std::env::temp_dir().join(format!("slickchook-wa-exists-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("stdout.txt");
         std::fs::write(&path, b"already here").unwrap();
@@ -1629,7 +1661,10 @@ mod tests {
         let contents = std::fs::read(&path).unwrap();
         std::fs::remove_dir_all(&dir).ok();
 
-        assert!(result.is_err(), "expected write_artifact to refuse an existing file");
+        assert!(
+            result.is_err(),
+            "expected write_artifact to refuse an existing file"
+        );
         assert_eq!(
             contents, b"already here",
             "the existing file's contents must be untouched"
