@@ -481,7 +481,10 @@ values: a plugin's full input stays only in `plugin_runs.input_json`,
 because inputs can contain credentials (SC-005). The client name is
 self-reported, not authenticated (SC-012). Journal values are escaped, so a
 newline or control character in a client- or target-supplied value can't
-forge a separate journal line; the table stores values exactly as given.
+forge a separate journal line (SC-026); the table stores values exactly as
+given. The same applies to the plugin output the service logs when a run
+fails: it appears escaped on one line, capped at 4,096 characters, with
+the full output in the run's artifacts.
 
 Rows are never pruned automatically, and `purge_runs_by_target`
 deliberately leaves them in place, so a purge stays on record (including

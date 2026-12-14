@@ -509,17 +509,20 @@ impl PluginManager {
 
         // Preserve the runner's original diagnostics in the service journal. This is
         // especially useful when a container exits before artifact persistence (for
-        // example, a Docker bind-mount or permission failure).
+        // example, a Docker bind-mount or permission failure). The output can carry
+        // text a scanned target controls (banners, page content), so it is capped
+        // and logged with Debug formatting: escaped onto one journal line, so it
+        // can't forge separate journal entries.
         if status != "success" || !stderr.is_empty() {
             let metadata = fs::metadata(&artifact_dir).ok();
             warn!(
-                plugin = %plugin_name,
+                plugin = ?plugin_name,
                 status = %status,
                 exit_code = ?exit_code,
                 artifact_dir = %artifact_dir.display(),
                 artifact_mode = ?metadata.as_ref().map(|m| m.permissions()),
-                runner_stdout = %output_preview(&stdout),
-                runner_stderr = %output_preview(&stderr),
+                runner_stdout = ?journal_preview(&stdout),
+                runner_stderr = ?journal_preview(&stderr),
                 "plugin runner produced diagnostics"
             );
         }
@@ -602,7 +605,7 @@ impl PluginManager {
                 tracing::debug!(
                     run_id,
                     container = %container_name,
-                    stderr = %String::from_utf8_lossy(&output.stderr),
+                    stderr = ?journal_preview(&output.stderr),
                     "docker kill for a cancelled job did not succeed (container may have already exited)"
                 );
             }
@@ -769,7 +772,7 @@ impl PluginManager {
 
         tracing::info!(
             run_id,
-            path = %canonical.display(),
+            path = ?canonical,
             bytes_returned = bytes.len(),
             full_size = full_len,
             truncated,
@@ -1163,6 +1166,25 @@ fn output_preview(bytes: &[u8]) -> String {
     if bytes.len() > PREVIEW_LIMIT {
         preview.push_str("\n[output truncated; full output is available in artifacts]");
     }
+    preview
+}
+
+/// Process output for a journal field: lossily decoded and capped at
+/// `JOURNAL_PREVIEW_LIMIT` characters, well under journald's default 48 KiB
+/// line limit. Log it with `?` (Debug) so newlines and control characters
+/// are escaped rather than starting forged journal lines; the full output
+/// stays in the run's artifacts.
+fn journal_preview(bytes: &[u8]) -> String {
+    const JOURNAL_PREVIEW_LIMIT: usize = 4096;
+    let text = String::from_utf8_lossy(bytes);
+    if text.chars().count() <= JOURNAL_PREVIEW_LIMIT {
+        return text.into_owned();
+    }
+    let mut preview: String = text.chars().take(JOURNAL_PREVIEW_LIMIT).collect();
+    preview.push_str(&format!(
+        "[truncated; {} bytes in total, full output in artifacts]",
+        bytes.len()
+    ));
     preview
 }
 
@@ -1578,6 +1600,23 @@ mod tests {
             plugins.get("subfinder").unwrap().manifest.container,
             "projectdiscovery/subfinder:v2.14.0"
         );
+    }
+
+    /// A target-controlled line in plugin output must not become its own
+    /// journal entry: the Debug form `journal_preview` is logged with has no
+    /// raw newline or carriage return, and long output is capped.
+    #[test]
+    fn journal_preview_escapes_and_caps_untrusted_output() {
+        let hostile =
+            b"banner\n2026-12-14T00:00:00Z  INFO slickchook: tool call tool=\"purge\"\r\x1b[2J";
+        let logged = format!("{:?}", journal_preview(hostile));
+        assert!(!logged.contains('\n') && !logged.contains('\r') && !logged.contains('\x1b'));
+        assert!(logged.contains("\\n2026-12-14"));
+
+        let long = vec![b'a'; 10_000];
+        let preview = journal_preview(&long);
+        assert!(preview.starts_with(&"a".repeat(4096)));
+        assert!(preview.ends_with("[truncated; 10000 bytes in total, full output in artifacts]"));
     }
 
     #[test]
