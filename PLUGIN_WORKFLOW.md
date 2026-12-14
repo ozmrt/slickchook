@@ -87,7 +87,7 @@ stand-in in place of the real binary.
 
 If a `Dockerfile` is involved, avoid BuildKit-only syntax: `ARG
 TARGETARCH` and `COPY --chmod=...` are the two that have already caused a
-real, hard-to-reproduce failure (see `CHANGELOG_2026-10-15.md`'s
+real, hard-to-reproduce failure (see `changelog/2026-10-15.md`'s
 BuildKit-only-features entry and the linked issue). The `.deb`'s declared
 dependency (`docker.io | docker-ce`) lets `apt` resolve `docker.io` on
 Ubuntu, which has no `buildx` and therefore runs the legacy builder -
@@ -101,10 +101,12 @@ into a plain `COPY` followed by its own `RUN chmod`.
 
 ## 3. Submit a pull request
 
-One logical change per PR. Include a changelog entry in the day's
-`CHANGELOG_<date>.md` describing what changed, why, and how it was
-verified - correcting an earlier entry means writing a *new* entry, never
-silently editing history. Wait for review and merge; this project treats
+One logical change per PR. Include a changelog entry at the end of the
+day's `changelog/YYYY-MM-DD.md` (create it if it's the day's first)
+describing what changed, why, and how it was verified - correcting an
+earlier entry means writing a *new* entry, never silently editing history.
+If the PR bumps `Cargo.toml`'s `version`, also add a row to the version
+table in `changelog/README.md`. Wait for review and merge; this project treats
 merge as a real human-in-the-loop gate, not a formality.
 
 ## 4. Update the local repository and local deployment after merge

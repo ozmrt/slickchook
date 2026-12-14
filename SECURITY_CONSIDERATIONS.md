@@ -468,7 +468,7 @@ capture → `screensanitize` → populated OCR text and flags, plus a real
 `image` content block from `read_artifact`). Before that date, five
 compounding bugs across the capture → sanitize → retrieve chain meant
 this mitigation had never actually run against a real screenshot in
-production — see `CHANGELOG_2026-08-06.md` and `CHANGELOG_2026-08-07.md`
+production - see `changelog/2026-08-06.md` and `changelog/2026-08-07.md`
 for the incident narrative if this resurfaces. One forward-looking caveat
 survives the fix: OCR is currently a single pass at the image's native
 resolution, not multi-scale; treat detection of small or low-contrast
