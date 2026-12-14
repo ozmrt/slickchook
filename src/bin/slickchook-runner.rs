@@ -284,7 +284,6 @@ async fn run() -> Result<()> {
         "slickchook runner container={} args={:?}",
         manifest.container, container_args
     );
-    tracing::info!(container = %manifest.container, args = ?container_args, "launching plugin container");
 
     let container_name = format!(
         "slickchook-{}",

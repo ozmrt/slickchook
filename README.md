@@ -56,9 +56,13 @@ recorded runs and artifacts).
 **Persistence.** `PostgresStore` records run metadata (plugin, container,
 target, status, exit code, timestamps, input JSON) to PostgreSQL, required
 via `DATABASE_URL`, aimed at a future durable, multi-client MCP deployment.
-Each plugin's declared `target` input is indexed, so runs and their
-artifacts can be looked back up by target later — not just returned inline
-by the `run_plugin` call that produced them. The connection itself is
+Every MCP tool call is also audited: one `tool call` line in the service
+journal and a row in the `mcp_tool_calls` table (tool, outcome, duration,
+session, client, plugin, target, run/job id), kept indefinitely and never
+removed by `purge_runs_by_target` - see [`RUNNER.md`](RUNNER.md)'s
+"Auditing tool calls". Each plugin's declared `target` input is indexed,
+so runs and their artifacts can be looked back up by target later - not
+just returned inline by the `run_plugin` call that produced them. The connection itself is
 plaintext by default (`database_tls = "disable"` in `slickchook.toml`),
 appropriate only when PostgreSQL is reachable exclusively over a trusted
 loopback or local socket; set `database_tls = "require"` for any non-local

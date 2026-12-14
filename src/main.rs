@@ -9,6 +9,7 @@ use rmcp::{
     },
 };
 use serde::Deserialize;
+use slickchook::audit::{ToolCallAudit, bounded_error, session_fingerprint};
 use slickchook::plugin_manager::{ArtifactContent, PluginManager};
 use slickchook::storage::DatabaseTls;
 use std::sync::Arc;
@@ -428,6 +429,97 @@ impl ReconServer {
 impl ServerHandler for ReconServer {
     fn get_info(&self) -> ServerConfig {
         server_info()
+    }
+
+    /// Every tool call goes through here, so each one is audited: one INFO
+    /// journal line, and a `mcp_tool_calls` row written when the call starts
+    /// (so a call cut short by a crash still leaves a record) and completed
+    /// when it ends. A failure to write the row is logged but never fails
+    /// the call: by then the tool has already acted, and the journal line
+    /// still records it. Replaces the `call_tool` `#[tool_handler]` would
+    /// otherwise generate, which is the same router dispatch without the
+    /// audit.
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<CallToolResponse, rmcp::ErrorData> {
+        let mut audit = ToolCallAudit::new(&request.name, request.arguments.as_ref());
+        audit.session_ref = context
+            .extensions
+            .get::<axum::http::request::Parts>()
+            .and_then(|parts| parts.headers.get("mcp-session-id"))
+            .and_then(|value| value.to_str().ok())
+            .map(session_fingerprint);
+        if let Some(info) = context.peer.peer_info() {
+            audit.client_name = Some(info.client_info.name.clone());
+            audit.client_version = Some(info.client_info.version.clone());
+        }
+
+        let started = Instant::now();
+        let call_id = match self.plugin_manager.start_tool_call(&audit).await {
+            Ok(call_id) => Some(call_id),
+            Err(error) => {
+                tracing::warn!(tool = ?audit.tool, %error, "failed to record tool call start");
+                None
+            }
+        };
+
+        let response = self
+            .tool_router
+            .call(rmcp::handler::server::tool::ToolCallContext::new(
+                self, request, context,
+            ))
+            .await;
+
+        let (outcome, error) = match &response {
+            Ok(CallToolResponse::Complete(result)) => {
+                let text = result
+                    .content
+                    .first()
+                    .and_then(|block| block.as_text())
+                    .map(|block| block.text.as_str());
+                if let Some(text) = text {
+                    audit.absorb_result_text(text);
+                }
+                if result.is_error == Some(true) {
+                    ("error", text.map(bounded_error))
+                } else {
+                    ("ok", None)
+                }
+            }
+            Ok(_) => ("ok", None),
+            Err(error) => ("error", Some(bounded_error(&error.message))),
+        };
+        let duration_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
+
+        // Every value here can come from the client or from a scanned
+        // target, so each is recorded with Debug formatting (`?` / quoted
+        // str), which escapes newlines and control characters: a value can't
+        // break out into a forged journal line.
+        tracing::info!(
+            tool = ?audit.tool,
+            outcome,
+            duration_ms,
+            session_ref = audit.session_ref.as_deref(),
+            client = audit.client_name.as_deref(),
+            plugin = audit.plugin.as_deref(),
+            target = audit.target.as_deref(),
+            run_id = audit.run_id.as_deref(),
+            job_id = audit.job_id.as_deref(),
+            artifact_path = audit.artifact_path.as_deref(),
+            error = error.as_deref(),
+            "tool call"
+        );
+        if let Some(call_id) = call_id
+            && let Err(error) = self
+                .plugin_manager
+                .finish_tool_call(call_id, &audit, outcome, error.as_deref(), duration_ms)
+                .await
+        {
+            tracing::warn!(call_id, tool = ?audit.tool, %error, "failed to record tool call end");
+        }
+        response
     }
 }
 

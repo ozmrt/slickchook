@@ -207,6 +207,10 @@ const MIGRATIONS: &[(i32, &str)] = &[
         3,
         include_str!("../migrations/postgres/003_cancellable_runs.sql"),
     ),
+    (
+        4,
+        include_str!("../migrations/postgres/004_tool_call_audit.sql"),
+    ),
 ];
 
 /// Advisory-lock key serializing `init_schema` across every connection to
@@ -459,6 +463,64 @@ impl PostgresStore {
             &stderr_path,
             &run.started_at,
             &run.finished_at,
+        ];
+        let result = self.client.read().await.execute(SQL, params).await;
+        match result {
+            Ok(_) => {}
+            Err(error) if error.is_closed() => {
+                self.reconnect().await?;
+                self.client.read().await.execute(SQL, params).await?;
+            }
+            Err(error) => return Err(error.into()),
+        }
+        Ok(())
+    }
+
+    /// Inserts a tool call's audit row with outcome `running` the moment
+    /// the call starts, returning its `call_id` for `finish_tool_call`.
+    pub async fn start_tool_call(&self, audit: &crate::audit::ToolCallAudit) -> Result<i64> {
+        const SQL: &str = "INSERT INTO mcp_tool_calls (tool, outcome, session_ref, client_name, client_version, plugin, target, run_id, job_id, artifact_path) VALUES ($1,'running',$2,$3,$4,$5,$6,$7,$8,$9) RETURNING call_id";
+        let params: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[
+            &audit.tool,
+            &audit.session_ref,
+            &audit.client_name,
+            &audit.client_version,
+            &audit.plugin,
+            &audit.target,
+            &audit.run_id,
+            &audit.job_id,
+            &audit.artifact_path,
+        ];
+        let result = self.client.read().await.query_one(SQL, params).await;
+        let row = match result {
+            Ok(row) => row,
+            Err(error) if error.is_closed() => {
+                self.reconnect().await?;
+                self.client.read().await.query_one(SQL, params).await?
+            }
+            Err(error) => return Err(error.into()),
+        };
+        Ok(row.get(0))
+    }
+
+    /// Completes a tool call's audit row with its outcome (`ok`/`error`),
+    /// duration, and any run/job id the call itself created.
+    pub async fn finish_tool_call(
+        &self,
+        call_id: i64,
+        audit: &crate::audit::ToolCallAudit,
+        outcome: &str,
+        error: Option<&str>,
+        duration_ms: i64,
+    ) -> Result<()> {
+        const SQL: &str = "UPDATE mcp_tool_calls SET finished_at = now(), duration_ms = $2, outcome = $3, error = $4, run_id = $5, job_id = $6 WHERE call_id = $1";
+        let params: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[
+            &call_id,
+            &duration_ms,
+            &outcome,
+            &error,
+            &audit.run_id,
+            &audit.job_id,
         ];
         let result = self.client.read().await.execute(SQL, params).await;
         match result {
@@ -778,6 +840,82 @@ mod tests {
     /// reached a real terminal status by the time it runs - the narrow race
     /// between a job completing naturally and a cancel request landing at
     /// nearly the same moment.
+    /// A tool call's audit row is written as `running` when it starts,
+    /// completed with outcome/duration/created ids when it ends, and kept
+    /// when the target's runs are purged.
+    #[tokio::test]
+    async fn postgres_store_records_tool_calls_and_keeps_them_across_purge() {
+        let Ok(url) = std::env::var("TEST_POSTGRES_URL") else {
+            return;
+        };
+        let root =
+            std::env::temp_dir().join(format!("slickchook-pg-audit-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let store = super::PostgresStore::connect(&url, root.clone(), super::DatabaseTls::Disable)
+            .await
+            .unwrap();
+        store.init_schema().await.unwrap();
+
+        let target = format!("audit-{}.example", uuid::Uuid::new_v4());
+        let mut audit = crate::audit::ToolCallAudit {
+            tool: "start_plugin".into(),
+            session_ref: Some("0123456789abcdef".into()),
+            client_name: Some("test-client".into()),
+            plugin: Some("rawping".into()),
+            target: Some(target.clone()),
+            ..Default::default()
+        };
+        let call_id = store.start_tool_call(&audit).await.unwrap();
+        let row = store
+            .client
+            .read()
+            .await
+            .query_one(
+                "SELECT outcome, finished_at IS NULL FROM mcp_tool_calls WHERE call_id = $1",
+                &[&call_id],
+            )
+            .await
+            .unwrap();
+        assert_eq!(row.get::<_, String>(0), "running");
+        assert!(row.get::<_, bool>(1));
+
+        audit.job_id = Some("job-1".into());
+        store
+            .finish_tool_call(call_id, &audit, "ok", None, 42)
+            .await
+            .unwrap();
+        store.delete_runs_by_target(&target).await.unwrap();
+
+        let row = store
+            .client
+            .read()
+            .await
+            .query_one(
+                "SELECT tool, outcome, duration_ms, job_id, target, client_name, session_ref, finished_at IS NOT NULL FROM mcp_tool_calls WHERE call_id = $1",
+                &[&call_id],
+            )
+            .await
+            .unwrap();
+        assert_eq!(row.get::<_, String>(0), "start_plugin");
+        assert_eq!(row.get::<_, String>(1), "ok");
+        assert_eq!(row.get::<_, i64>(2), 42);
+        assert_eq!(row.get::<_, Option<String>>(3).as_deref(), Some("job-1"));
+        assert_eq!(
+            row.get::<_, Option<String>>(4).as_deref(),
+            Some(target.as_str())
+        );
+        assert_eq!(
+            row.get::<_, Option<String>>(5).as_deref(),
+            Some("test-client")
+        );
+        assert_eq!(
+            row.get::<_, Option<String>>(6).as_deref(),
+            Some("0123456789abcdef")
+        );
+        assert!(row.get::<_, bool>(7));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
     #[tokio::test]
     async fn postgres_store_marks_a_running_run_cancelled_but_not_a_finished_one() {
         let Ok(url) = std::env::var("TEST_POSTGRES_URL") else {
