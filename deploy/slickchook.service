@@ -1,7 +1,13 @@
 [Unit]
 Description=Slickchook MCP server
-Wants=docker.service
-After=network.target docker.service
+Wants=docker.service network-online.target
+# Start only once PostgreSQL accepts connections: every local cluster unit
+# (postgresql@VERSION-NAME) is ordered Before=postgresql.service and only
+# finishes starting when its server is ready. Without this, slickchook can
+# start first at boot, fail to connect, and depend on Restart= to recover.
+# After= only orders: it doesn't pull PostgreSQL in, so a remote
+# DATABASE_URL still works (network-online.target covers that case).
+After=network-online.target docker.service postgresql.service
 
 [Service]
 Type=simple
