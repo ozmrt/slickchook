@@ -79,6 +79,43 @@ for any assessed target environment.
     (installed, skipped, failed, with the reason).
   - Restart the service once at the end, not once per plugin.
   - Support `--dry-run` to show what would change.
+- [ ] Rewrite the plugin installer (`scripts/slickchook-plugin`, about 740
+  lines of bash run as root) as a Rust binary of the same name, installed
+  at the same `/usr/local/sbin` path with the same commands and flags.
+  Bash has been error-prone here (failures ignored inside subshells,
+  masked in pipelines, quoting), and manifest validation is split across
+  two languages, joined by the `--check-plugins`, `--print-secrets` and
+  `--print-assets` helper flags on the server binary.
+  - Use `load_manifest`, `check_plugins_dir` and
+    `missing_required_secrets` from the library directly, and remove the
+    three helper flags from the server binary.
+  - Run the pre-activation check in memory (the live manifests plus the
+    candidates), instead of on a hard-linked copy of the plugin tree.
+  - Make staging, swap-in and rollback a transaction that undoes every
+    completed step on failure, in place of shell EXIT traps.
+  - Run Docker and systemd commands with explicit arguments, never a
+    shell. Start with a cleared environment and a fixed `PATH`, and
+    refuse symlinks, device files and outside hard links when copying a
+    package.
+  - Switch the unit to `Type=notify`, with the server signalling systemd
+    once it is listening. `systemctl restart` then returns only when the
+    service is really up, replacing the installer's journal polling and
+    making `is-active` and the `.deb` `postinst` restart reliable too.
+  - Port the 34 scenarios of `scripts/test-slickchook-plugin.sh` to Rust
+    integration tests, with Docker and systemd behind small interfaces
+    with fake implementations, and keep the mutation checks. Delete the
+    bash installer and its test script once the Rust version passes the
+    same scenarios.
+  - Verify on the server VM: `install-many --dry-run --all` reports the
+    live plugins unchanged, a test plugin installs and removes cleanly,
+    and a deliberately broken one rolls back.
+  - Ship it as 0.5.0, because the unit and the server's flags change.
+    Plugin directories and image tags keep their layout, so upgrading
+    needs no conversion.
+  - Do this before adding the SC-003 and SC-004 install controls (opt-in
+    builds and pulls, a recorded image digest per install), so they land
+    once, in the Rust version. The upstream release check below builds
+    on the same binary.
 - [ ] Add a script that checks each plugin's official upstream repository
   or image registry for new tool releases and reports them. It needs:
   - Each manifest to record its upstream source and the tool version it
