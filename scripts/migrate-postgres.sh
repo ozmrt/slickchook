@@ -24,23 +24,23 @@ shopt -u nullglob
 [[ ${#migrations[@]} -gt 0 ]] || { echo "error: no migration files found under migrations/postgres" >&2; exit 1; }
 
 {
-  echo '\set ON_ERROR_STOP on'
-  echo 'SET client_min_messages = warning;'
-  echo 'BEGIN;'
-  echo "SELECT pg_advisory_xact_lock(${SCHEMA_LOCK_KEY}) AS locked \\gset"
-  echo 'CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now());'
+  printf '%s\n' '\set ON_ERROR_STOP on'
+  printf '%s\n' 'SET client_min_messages = warning;'
+  printf '%s\n' 'BEGIN;'
+  printf '%s\n' "SELECT pg_advisory_xact_lock(${SCHEMA_LOCK_KEY}) AS locked \\gset"
+  printf '%s\n' 'CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now());'
   for migration in "${migrations[@]}"; do
     name=$(basename "${migration}")
     version=$((10#${name%%_*}))
-    echo "SELECT NOT EXISTS (SELECT 1 FROM schema_migrations WHERE version = ${version}) AS pending \\gset"
-    echo '\if :pending'
-    echo "\\echo Applying ${name}"
-    echo "\\i '${migration}'"
-    echo "INSERT INTO schema_migrations (version) VALUES (${version});"
-    echo '\else'
-    echo "\\echo Already applied: ${name}"
-    echo '\endif'
+    printf '%s\n' "SELECT NOT EXISTS (SELECT 1 FROM schema_migrations WHERE version = ${version}) AS pending \\gset"
+    printf '%s\n' '\if :pending'
+    printf '%s\n' "\\echo Applying ${name}"
+    printf '%s\n' "\\i '${migration}'"
+    printf '%s\n' "INSERT INTO schema_migrations (version) VALUES (${version});"
+    printf '%s\n' '\else'
+    printf '%s\n' "\\echo Already applied: ${name}"
+    printf '%s\n' '\endif'
   done
-  echo 'COMMIT;'
+  printf '%s\n' 'COMMIT;'
 } | psql "${DATABASE_URL}" --quiet --no-psqlrc --file -
 echo "PostgreSQL schema is up to date."

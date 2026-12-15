@@ -11,7 +11,8 @@ set -euo pipefail
 # sudo --preserve-env=CADDY_HOSTNAME,CADDY_LISTEN_PORT,CADDY_CERT_DAYS apt
 # install ./slickchook_*.deb, or run the install from a root shell directly.
 
-readonly ROOT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+ROOT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+readonly ROOT_DIR
 readonly VERSION=${SLICKCHOOK_VERSION:-$(sed -n 's/^version = "\([^"]*\)"/\1/p' "${ROOT_DIR}/Cargo.toml" | head -1)}
 readonly ARCH=${SLICKCHOOK_ARCH:-$(dpkg --print-architecture)}
 readonly OUT_DIR=${SLICKCHOOK_DEB_OUT:-${ROOT_DIR}/dist}

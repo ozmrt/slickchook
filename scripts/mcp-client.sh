@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Minimal MCP Streamable HTTP client helpers for the test-mcp-*.sh scripts.
 # Source this file; it is not meant to be executed directly.
 #

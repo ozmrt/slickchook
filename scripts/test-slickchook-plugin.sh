@@ -19,6 +19,8 @@ mkdir -p "${T}"/{stubs,bundled,etc,lock,state/images} "${T}/varlib/plugins"
 echo inactive >"${T}/state/active"
 echo 0 >"${T}/state/starts"
 
+# The last two expressions are literal sed regexes, not shell expansions.
+# shellcheck disable=SC2016
 sed -e "s|/var/lib/slickchook|${T}/varlib|g" \
     -e "s|/usr/share/slickchook/plugins|${T}/bundled|g" \
     -e "s|/etc/slickchook|${T}/etc|g" \
@@ -125,7 +127,7 @@ check() {  # check <description> <condition...>
   else
     FAIL=$((FAIL + 1))
     echo "FAIL: ${description}"
-    echo "${OUT}" | sed 's/^/    | /'
+    printf '    | %s\n' "${OUT//$'\n'/$'\n'    | }"
   fi
 }
 has() {  # has <pattern>...: OUT matches every pattern
