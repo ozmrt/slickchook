@@ -7,8 +7,21 @@ readonly PLUGIN_ROOT="/var/lib/slickchook/plugins"
 readonly BACKUP_ROOT="/var/backups/slickchook/plugin-packages"
 readonly LOCK_FILE="/run/lock/slickchook-plugin.lock"
 readonly SLICKCHOOK_BIN="/opt/slickchook/slickchook"
+readonly BUNDLED_ROOT="/usr/share/slickchook/plugins"
+readonly SECRETS_FILE="/etc/slickchook/plugin-secrets.env"
+readonly LOG_ROOT="/var/log/slickchook-plugin"
+# Field separator for records and --print-* output: unit separator, which
+# bash's `read` doesn't treat as IFS whitespace (see print_assets).
+readonly US=$'\x1f'
 
+# The stage directory being prepared in this (sub)shell, removed on exit
+# unless handed off. Prepared stages and record files awaiting activation are
+# tracked in PREPARED_STAGES and removed on exit if still present.
 STAGE=""
+PREPARED_STAGES=()
+BACKUP_SEQ=0
+BACKUP_PATH=""
+PREPARE_ROLLBACK=""
 
 die() {
   echo "error: $*" >&2
@@ -19,6 +32,8 @@ usage() {
   cat <<'EOF'
 Usage:
   slickchook-plugin install [--force-rebuild] <plugin-directory> [plugin-name]
+  slickchook-plugin install-many [--dry-run] [--force-rebuild] [--from <directory>]
+                                 (--all | --list <file> | <plugin>...)
   slickchook-plugin remove <plugin-name>
   slickchook-plugin list
 
@@ -32,13 +47,39 @@ are unchanged reuses Docker's cached layers, which is correct and
 expected - not a bug - since the resulting image is identical either way.
 Use --force-rebuild when you specifically want to bypass that cache, for
 example to rule it out while diagnosing a suspected stale image.
+
+Before the service is touched, every install runs the service's own plugin
+loader on the plugin tree as it would be afterwards, so a plugin that would
+stop the service starting is rejected with nothing changed.
+
+install-many installs several plugins with one service restart. A <plugin>
+is a name, looked up under --from (default /usr/share/slickchook/plugins,
+the copy the .deb ships), or a path to a plugin directory. --all selects
+every plugin under --from except the `example` template; --list reads one
+<plugin> per line (blank lines and # comments are ignored). Each plugin is
+checked and its image built, or pulled if missing; a plugin whose files and
+image are unchanged is skipped (unless --force-rebuild). A plugin that
+fails is reported and the rest continue, with each plugin's output in
+/var/log/slickchook-plugin/. The prepared plugins are then activated with
+one restart; if the service doesn't start, all are rolled back and retried
+one at a time to isolate the cause. Ends with a per-plugin summary and
+warnings for required secrets missing from
+/etc/slickchook/plugin-secrets.env; exits 1 if any plugin failed.
+--dry-run reports what would happen and changes nothing.
 EOF
 }
 
 cleanup() {
+  local stage
   if [[ -n ${STAGE} && -d ${STAGE} ]]; then
     rm -rf -- "${STAGE}"
   fi
+  for stage in "${PREPARED_STAGES[@]}"; do
+    if [[ -e ${stage} ]]; then
+      rm -rf -- "${stage}"
+    fi
+  done
+  return 0
 }
 
 trap cleanup EXIT
@@ -47,9 +88,14 @@ valid_name() {
   [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]]
 }
 
+# Sets BACKUP_PATH to a backup location unique within this run: install-many
+# can back up one plugin more than once a second while isolating a failed
+# restart. (Not printed: a command substitution runs in a subshell and would
+# lose the BACKUP_SEQ increment.)
 timestamped_backup() {
   local name=$1
-  printf '%s/%s-%s-%s' "${BACKUP_ROOT}" "${name}" "$(date -u +%Y%m%dT%H%M%SZ)" "$$"
+  BACKUP_SEQ=$((BACKUP_SEQ + 1))
+  BACKUP_PATH=$(printf '%s/%s-%s-%s-%s' "${BACKUP_ROOT}" "${name}" "$(date -u +%Y%m%dT%H%M%SZ)" "$$" "${BACKUP_SEQ}")
 }
 
 normalize_package() {
@@ -59,11 +105,24 @@ normalize_package() {
   find "${directory}" -type f -exec chmod 0640 {} +
 }
 
-check_container_image() {
+manifest_image() {
   local manifest=$1 name=$2 image
   image=$(sed -n 's/^container[[:space:]]*=[[:space:]]*"\([^"]*\)"[[:space:]]*$/\1/p' "${manifest}" | head -1)
   [[ -n ${image} ]] || die "${name} manifest has no container image"
   [[ ${image} != *$'\n'* && ${image} != *$'\r'* ]] || die "invalid container image in ${name} manifest"
+  echo "${image}"
+}
+
+# Prints the manifest's upstream image once it is present. With pull=true a
+# missing image is pulled first (install-many); otherwise a missing image
+# stops installation with the command that provides it (install).
+check_container_image() {
+  local manifest=$1 name=$2 pull=${3:-false} image
+  image=$(manifest_image "${manifest}" "${name}")
+  if [[ ${pull} == true ]] && ! docker image inspect "${image}" >/dev/null 2>&1; then
+    echo "Pulling missing image ${image}." >&2
+    docker pull "${image}" >&2 || die "failed to pull ${image} for ${name}"
+  fi
   if ! docker image inspect "${image}" >/dev/null 2>&1; then
     echo "Required container image is not present: ${image}" >&2
     echo "Build or pull it before installing:" >&2
@@ -155,16 +214,77 @@ check_assets_in_image() {
   done < <(print_assets "${manifest}")
 }
 
+# Restarts the service and waits until it is actually serving. With
+# Type=simple, systemd reports the unit active as soon as the process is
+# spawned - before it has connected to PostgreSQL or loaded any plugin - so
+# `systemctl is-active` straight after a restart says "active" even when
+# startup is about to fail. Wait instead for the server's own "running"
+# line, failing on a crash or restart, or after RESTART_TIMEOUT seconds.
+readonly RESTART_TIMEOUT=60
 restart_service() {
-  systemctl restart "${SERVICE}"
-  systemctl is-active --quiet "${SERVICE}"
+  local cursor restarts deadline state
+  local -a since=()
+  cursor=$(journalctl -u "${SERVICE}" -n 0 --show-cursor -q 2>/dev/null | sed -n 's/^-- cursor: //p')
+  if [[ -n ${cursor} ]]; then
+    since=(--after-cursor "${cursor}")
+  else
+    since=(--since "@$(date +%s)")
+  fi
+  restarts=$(systemctl show "${SERVICE}" -p NRestarts --value)
+  systemctl restart "${SERVICE}" || return 1
+  deadline=$((SECONDS + RESTART_TIMEOUT))
+  while ((SECONDS < deadline)); do
+    if journalctl -u "${SERVICE}" "${since[@]}" -o cat -q 2>/dev/null \
+        | grep -q 'MCP Streamable HTTP server running'; then
+      return 0
+    fi
+    state=$(systemctl show "${SERVICE}" -p ActiveState --value)
+    if [[ ${state} == failed || ${state} == inactive ]] \
+        || [[ $(systemctl show "${SERVICE}" -p NRestarts --value) != "${restarts}" ]]; then
+      return 1
+    fi
+    sleep 1
+  done
+  echo "error: ${SERVICE} did not report it was serving within ${RESTART_TIMEOUT}s" >&2
+  return 1
 }
 
-install_plugin() {
-  local force_rebuild=$1
-  local source=$2
-  local name=${3:-$(basename -- "${source}")}
-  local destination backup local_image rollback_image had_previous=false had_previous_image=false
+# Runs the service's own plugin loader (--check-plugins) on the plugin tree
+# as it would be after activation: the live plugins with each given
+# `name<US>stage` replacement applied. Hard links keep the copy cheap.
+# Catches what would stop the service starting, including a manifest name
+# that clashes with another installed plugin, before the service is touched.
+check_candidate_tree() {
+  local tree pair name stage rc=0
+  tree=$(mktemp -d /var/lib/slickchook/.plugin-check.XXXXXX) || return 1
+  # Explicit checks: this runs in `|| die` context, where set -e is off.
+  if ! cp -al "${PLUGIN_ROOT}/." "${tree}/"; then
+    rm -rf -- "${tree}"
+    return 1
+  fi
+  for pair in "$@"; do
+    IFS="${US}" read -r name stage <<<"${pair}"
+    if ! rm -rf -- "${tree:?}/${name}" || ! cp -al "${stage}" "${tree}/${name}"; then
+      rm -rf -- "${tree}"
+      return 1
+    fi
+  done
+  "${SLICKCHOOK_BIN}" --check-plugins "${tree}" >/dev/null || rc=$?
+  rm -rf -- "${tree}"
+  return "${rc}"
+}
+
+# Stages a plugin package and makes its image ready, without touching the
+# live plugin or the service. Run it in a subshell: it dies on any failure,
+# and its EXIT trap then removes the stage and restores the previous image
+# tag. On success it appends one record to record_file:
+#   name<US>stage<US>local_image<US>rollback_image<US>had_previous_image
+prepare_plugin() {
+  local force_rebuild=$1 source=$2 name=$3 pull=$4 record_file=$5
+  local local_image="" rollback_image="" had_previous_image=false image manifest
+  PREPARE_ROLLBACK=""
+  PREPARED_STAGES=()
+  trap 'prepare_exit $?' EXIT
 
   valid_name "${name}" || die "invalid plugin name: ${name}"
   [[ -d ${source} ]] || die "plugin directory does not exist: ${source}"
@@ -175,13 +295,13 @@ install_plugin() {
     die "plugin packages may contain only regular files and directories"
   fi
 
-  destination="${PLUGIN_ROOT}/${name}"
-  backup=$(timestamped_backup "${name}")
   STAGE=$(mktemp -d "/var/lib/slickchook/.plugin-stage-${name}.XXXXXX")
   cp -a "${source}/." "${STAGE}/"
   normalize_package "${STAGE}"
+  manifest="${STAGE}/${name}.toml"
+  check_candidate_tree "${name}${US}${STAGE}" \
+    || die "${name} would stop the service from starting (see the error above); nothing was changed"
 
-  local image manifest="${STAGE}/${name}.toml"
   if [[ -f ${STAGE}/Dockerfile ]]; then
     local_image="slickchook-plugin/${name}:local"
     rollback_image="slickchook-plugin/${name}:rollback-$$"
@@ -192,6 +312,7 @@ install_plugin() {
     if docker image inspect "${local_image}" >/dev/null 2>&1; then
       docker tag "${local_image}" "${rollback_image}"
       had_previous_image=true
+      PREPARE_ROLLBACK="${local_image}${US}${rollback_image}"
     fi
     local build_args=(--pull --tag "${local_image}")
     if [[ ${force_rebuild} == true ]]; then
@@ -201,51 +322,149 @@ install_plugin() {
       echo "Building plugin-owned image ${local_image}."
     fi
     docker build "${build_args[@]}" "${STAGE}"
-    image="${local_image}"
-    if ! check_assets_in_image "${local_image}" "${manifest}" "${name}"; then
-      if [[ ${had_previous_image} == true ]]; then
-        docker tag "${rollback_image}" "${local_image}"
-        docker image rm "${rollback_image}" >/dev/null || true
-      fi
-      die "${name} was not installed: built image is missing a declared asset"
-    fi
+    check_assets_in_image "${local_image}" "${manifest}" "${name}" \
+      || die "${name} was not installed: built image is missing a declared asset"
   else
-    image=$(check_container_image "${manifest}" "${name}")
+    image=$(check_container_image "${manifest}" "${name}" "${pull}")
     check_assets_in_image "${image}" "${manifest}" "${name}" \
       || die "${name} was not installed: pulled image is missing a declared asset"
   fi
 
-  systemctl stop "${SERVICE}"
+  printf '%s\n' "${name}${US}${STAGE}${US}${local_image}${US}${rollback_image}${US}${had_previous_image}" >>"${record_file}"
+  STAGE=""
+  PREPARE_ROLLBACK=""
+}
+
+prepare_exit() {
+  local status=$1 local_image rollback_image
+  if [[ ${status} -ne 0 && -n ${PREPARE_ROLLBACK} ]]; then
+    IFS="${US}" read -r local_image rollback_image <<<"${PREPARE_ROLLBACK}"
+    docker tag "${rollback_image}" "${local_image}" || true
+    docker image rm "${rollback_image}" >/dev/null 2>&1 || true
+  fi
+  cleanup
+}
+
+# Prepared plugins, one index each, loaded from prepare_plugin's records.
+P_NAME=() P_STAGE=() P_LOCAL=() P_ROLLBACK=() P_HAD_IMAGE=() P_BACKUP=() P_OK=()
+
+load_prepared() {
+  local record_file=$1 name stage local_image rollback_image had_image
+  [[ -s ${record_file} ]] || return 0
+  while IFS="${US}" read -r name stage local_image rollback_image had_image; do
+    P_NAME+=("${name}") P_STAGE+=("${stage}") P_LOCAL+=("${local_image}")
+    P_ROLLBACK+=("${rollback_image}") P_HAD_IMAGE+=("${had_image}")
+    P_BACKUP+=("") P_OK+=(false)
+    PREPARED_STAGES+=("${stage}")
+  done <"${record_file}"
+}
+
+swap_in() {
+  local i=$1 destination="${PLUGIN_ROOT}/${P_NAME[$1]}"
+  P_BACKUP[i]=""
   if [[ -e ${destination} ]]; then
     install -d -o root -g root -m 0700 "${BACKUP_ROOT}"
-    mv "${destination}" "${backup}"
-    had_previous=true
+    timestamped_backup "${P_NAME[i]}"
+    mv "${destination}" "${BACKUP_PATH}"
+    P_BACKUP[i]="${BACKUP_PATH}"
   fi
-  mv "${STAGE}" "${destination}"
-  STAGE=""
+  mv "${P_STAGE[i]}" "${destination}"
+}
 
-  if ! restart_service; then
-    echo "Plugin validation failed; rolling back ${name}." >&2
+swap_out() {
+  local i=$1 destination="${PLUGIN_ROOT}/${P_NAME[$1]}"
+  mv "${destination}" "${P_STAGE[i]}"
+  if [[ -n ${P_BACKUP[i]} ]]; then
+    mv "${P_BACKUP[i]}" "${destination}"
+  fi
+}
+
+restore_image() {
+  local i=$1
+  if [[ ${P_HAD_IMAGE[i]} == true ]]; then
+    docker tag "${P_ROLLBACK[i]}" "${P_LOCAL[i]}" || true
+  fi
+}
+
+# Activates every prepared plugin with one restart. If the service then
+# fails to start, rolls them all back and, for more than one, activates them
+# one at a time (one restart each) so only a plugin that breaks startup is
+# rejected. Sets P_OK[i]; a rejected plugin's package is kept under
+# BACKUP_ROOT (P_BACKUP[i]). Leaves the service running whenever it can.
+activate_prepared() {
+  local count=${#P_NAME[@]} i
+  ((count > 0)) || return 0
+  systemctl stop "${SERVICE}"
+  for ((i = 0; i < count; i++)); do swap_in "${i}"; done
+  if restart_service; then
+    for ((i = 0; i < count; i++)); do P_OK[i]=true; done
+  else
     systemctl stop "${SERVICE}" || true
-    install -d -o root -g root -m 0700 "${BACKUP_ROOT}"
-    mv "${destination}" "${backup}.failed"
-    if [[ ${had_previous} == true ]]; then
-      mv "${backup}" "${destination}"
+    for ((i = count - 1; i >= 0; i--)); do swap_out "${i}"; done
+    if ((count == 1)); then
+      restore_image 0
+    else
+      echo "The service did not start with all ${count} plugins; rolled back, now activating them one at a time to find the cause." >&2
+      for ((i = 0; i < count; i++)); do
+        systemctl stop "${SERVICE}" || true
+        swap_in "${i}"
+        if restart_service; then
+          P_OK[i]=true
+        else
+          systemctl stop "${SERVICE}" || true
+          swap_out "${i}"
+          restore_image "${i}"
+        fi
+      done
     fi
-    if [[ ${had_previous_image} == true ]]; then
-      docker tag "${rollback_image}" "${local_image}"
+    if ! systemctl is-active --quiet "${SERVICE}"; then
+      systemctl start "${SERVICE}" || true
     fi
-    systemctl start "${SERVICE}" || true
-    die "${name} was not installed; inspect journalctl -u ${SERVICE}"
   fi
+  for ((i = 0; i < count; i++)); do
+    if [[ ${P_OK[i]} != true ]]; then
+      install -d -o root -g root -m 0700 "${BACKUP_ROOT}"
+      timestamped_backup "${P_NAME[i]}"
+      mv "${P_STAGE[i]}" "${BACKUP_PATH}.failed"
+      P_BACKUP[i]="${BACKUP_PATH}.failed"
+    fi
+    if [[ ${P_HAD_IMAGE[i]} == true ]]; then
+      docker image rm "${P_ROLLBACK[i]}" >/dev/null 2>&1 || true
+    fi
+  done
+}
 
-  if [[ ${had_previous_image} == true ]]; then
-    docker image rm "${rollback_image}" >/dev/null || true
+# Runs prepare_plugin in a subshell and sets PREPARE_RC. Not `( ... ) ||
+# rc=$?`: bash ignores set -e inside a subshell whose status is tested, so
+# a failing command there would not stop the preparation.
+run_prepare() {
+  set +e
+  (
+    set -e
+    prepare_plugin "$@"
+  )
+  PREPARE_RC=$?
+  set -e
+}
+
+new_record_file() {
+  RECORD_FILE=$(mktemp "/var/lib/slickchook/.plugin-records.XXXXXX")
+  PREPARED_STAGES+=("${RECORD_FILE}")
+}
+
+install_plugin() {
+  local force_rebuild=$1 source=$2 name=${3:-$(basename -- "$2")}
+  new_record_file
+  run_prepare "${force_rebuild}" "${source}" "${name}" false "${RECORD_FILE}"
+  ((PREPARE_RC == 0)) || exit "${PREPARE_RC}"
+  load_prepared "${RECORD_FILE}"
+  activate_prepared
+  if [[ ${P_OK[0]} != true ]]; then
+    die "${name} was not installed: the service did not start with it, so it was rolled back (package kept at ${P_BACKUP[0]}); inspect journalctl -u ${SERVICE}"
   fi
-
   echo "Installed plugin ${name}."
-  if [[ ${had_previous} == true ]]; then
-    echo "Previous package: ${backup}"
+  if [[ -n ${P_BACKUP[0]} ]]; then
+    echo "Previous package: ${P_BACKUP[0]}"
   fi
 }
 
@@ -256,7 +475,8 @@ remove_plugin() {
   valid_name "${name}" || die "invalid plugin name: ${name}"
   destination="${PLUGIN_ROOT}/${name}"
   [[ -d ${destination} ]] || die "plugin is not installed: ${name}"
-  backup=$(timestamped_backup "${name}")
+  timestamped_backup "${name}"
+  backup=${BACKUP_PATH}
   install -d -o root -g root -m 0700 "${BACKUP_ROOT}"
 
   systemctl stop "${SERVICE}"
@@ -270,6 +490,215 @@ remove_plugin() {
   fi
 
   echo "Removed plugin ${name}. Backup: ${backup}"
+}
+
+# Required secrets the manifest declares that plugin-secrets.env doesn't set
+# to a non-empty value, one env var name per line.
+missing_required_secrets() {
+  local manifest=$1 env_var required
+  while IFS="${US}" read -r env_var required; do
+    [[ ${required} == true ]] || continue
+    if [[ ! -r ${SECRETS_FILE} ]] \
+        || ! grep -Eq "^[[:space:]]*(export[[:space:]]+)?${env_var}=[^[:space:]]" "${SECRETS_FILE}"; then
+      echo "${env_var}"
+    fi
+  done < <("${SLICKCHOOK_BIN}" --print-secrets "${manifest}" 2>/dev/null)
+}
+
+# For --dry-run: what install-many would do for the package's image.
+image_plan() {
+  local source=$1 name=$2 image
+  if [[ -f ${source}/Dockerfile ]]; then
+    echo "build slickchook-plugin/${name}:local"
+    return 0
+  fi
+  if ! image=$( (manifest_image "${source}/${name}.toml" "${name}") 2>/dev/null); then
+    echo "no valid container image"
+  elif docker image inspect "${image}" >/dev/null 2>&1; then
+    echo "image ${image} present"
+  else
+    echo "pull ${image}"
+  fi
+}
+
+# Succeeds when the live copy has identical files and its image is present,
+# so there is nothing to do.
+plugin_unchanged() {
+  local source=$1 name=$2 image
+  [[ -d ${PLUGIN_ROOT}/${name} ]] || return 1
+  diff -rq -- "${source}" "${PLUGIN_ROOT}/${name}" >/dev/null 2>&1 || return 1
+  if [[ -f ${source}/Dockerfile ]]; then
+    image="slickchook-plugin/${name}:local"
+  else
+    image=$( (manifest_image "${source}/${name}.toml" "${name}") 2>/dev/null) || return 1
+  fi
+  docker image inspect "${image}" >/dev/null 2>&1
+}
+
+install_many() {
+  local dry_run=false force_rebuild=false from=${BUNDLED_ROOT} all=false list_file=""
+  local -a requested=()
+  while (($#)); do
+    case $1 in
+      --dry-run) dry_run=true ;;
+      --force-rebuild) force_rebuild=true ;;
+      --all) all=true ;;
+      --from)
+        [[ $# -ge 2 ]] || { usage; exit 2; }
+        from=$2
+        shift
+        ;;
+      --list)
+        [[ $# -ge 2 ]] || { usage; exit 2; }
+        list_file=$2
+        shift
+        ;;
+      -*) usage; exit 2 ;;
+      *) requested+=("$1") ;;
+    esac
+    shift
+  done
+  [[ -d ${from} ]] || die "plugin source directory does not exist: ${from}"
+  from=$(cd -- "${from}" && pwd)
+  local manifest dir_name line
+  if [[ ${all} == true ]]; then
+    for manifest in "${from}"/*/*.toml; do
+      [[ -f ${manifest} ]] || continue
+      dir_name=$(basename -- "$(dirname -- "${manifest}")")
+      if [[ ${manifest} == "${from}/${dir_name}/${dir_name}.toml" && ${dir_name} != example ]]; then
+        requested+=("${dir_name}")
+      fi
+    done
+  fi
+  if [[ -n ${list_file} ]]; then
+    [[ -r ${list_file} ]] || die "cannot read plugin list: ${list_file}"
+    while IFS= read -r line || [[ -n ${line} ]]; do
+      line=${line%%#*}
+      line=${line#"${line%%[![:space:]]*}"}
+      line=${line%"${line##*[![:space:]]}"}
+      [[ -n ${line} ]] && requested+=("${line}")
+    done <"${list_file}"
+  fi
+  if ((${#requested[@]} == 0)); then
+    echo "error: name the plugins to install, or use --all or --list" >&2
+    usage
+    exit 2
+  fi
+
+  # Resolve each request to a name and source directory; first one wins.
+  local -a names=() sources=()
+  local -A seen=()
+  local item name source
+  for item in "${requested[@]}"; do
+    if [[ ${item} == */* ]]; then
+      source=${item%/}
+      name=$(basename -- "${source}")
+    else
+      name=${item}
+      source="${from}/${name}"
+    fi
+    [[ -n ${seen[${name}]:-} ]] && continue
+    seen[${name}]=1
+    names+=("${name}")
+    sources+=("${source}")
+  done
+
+  local count=${#names[@]} i detail log_dir="" action
+  local -a results=() details=() warnings=() logs=()
+  [[ ${dry_run} == true ]] || new_record_file
+  for ((i = 0; i < count; i++)); do
+    name=${names[i]}
+    source=${sources[i]}
+    results+=("")
+    details+=("")
+    logs+=("")
+    if ! valid_name "${name}"; then
+      results[i]=failed
+      details[i]="invalid plugin name"
+      continue
+    fi
+    if [[ ! -f ${source}/${name}.toml ]]; then
+      results[i]=failed
+      details[i]="no ${name}.toml in ${source}"
+      continue
+    fi
+    if ! detail=$("${SLICKCHOOK_BIN}" --print-assets "${source}/${name}.toml" 2>&1 >/dev/null); then
+      results[i]=failed
+      details[i]="invalid manifest: $(grep -v '^[[:space:]]*$' <<<"${detail}" | tail -n 1 | sed 's/^[[:space:]]*//')"
+      continue
+    fi
+    if [[ ${force_rebuild} != true ]] && plugin_unchanged "${source}" "${name}"; then
+      results[i]=unchanged
+      continue
+    fi
+    action=new
+    [[ -d ${PLUGIN_ROOT}/${name} ]] && action=update
+    if [[ ${dry_run} == true ]]; then
+      results[i]="would-${action}"
+      details[i]=$(image_plan "${source}" "${name}")
+      continue
+    fi
+    if [[ -z ${log_dir} ]]; then
+      log_dir="${LOG_ROOT}/$(date -u +%Y%m%dT%H%M%SZ)-$$"
+      install -d -o root -g root -m 0700 "${LOG_ROOT}" "${log_dir}"
+    fi
+    logs[i]="${log_dir}/${name}.log"
+    printf '[%d/%d] %s: preparing (log: %s)\n' "$((i + 1))" "${count}" "${name}" "${logs[i]}"
+    run_prepare "${force_rebuild}" "${source}" "${name}" true "${RECORD_FILE}" >"${logs[i]}" 2>&1
+    if ((PREPARE_RC == 0)); then
+      results[i]=${action}
+    else
+      results[i]=failed
+      # The reason: the last `error:` line, or else (a failed docker build
+      # or pull, say) the log's last non-empty line. `|| true`: an empty
+      # match must not trip set -e via pipefail.
+      details[i]=$({ grep -h '^error: ' "${logs[i]}" || grep -v '^[[:space:]]*$' "${logs[i]}" || true; } | tail -n 1 | sed 's/^error: //')
+      [[ -n ${details[i]} ]] || details[i]="preparation failed"
+      details[i]+=" (log: ${logs[i]})"
+    fi
+  done
+
+  local j
+  if [[ ${dry_run} != true ]]; then
+    load_prepared "${RECORD_FILE}"
+    if ((${#P_NAME[@]} > 0)); then
+      echo "Activating ${#P_NAME[@]} plugin(s) with one service restart."
+      activate_prepared
+    fi
+    for ((j = 0; j < ${#P_NAME[@]}; j++)); do
+      for ((i = 0; i < count; i++)); do
+        [[ ${names[i]} == "${P_NAME[j]}" ]] || continue
+        if [[ ${P_OK[j]} == true ]]; then
+          if [[ ${results[i]} == new ]]; then results[i]=installed; else results[i]=updated; fi
+          [[ -n ${P_BACKUP[j]} ]] && details[i]="previous package: ${P_BACKUP[j]}"
+        else
+          results[i]=failed
+          details[i]="the service did not start with it; rolled back (package kept at ${P_BACKUP[j]}); see journalctl -u ${SERVICE}"
+        fi
+      done
+    done
+  fi
+
+  local failures=0 missing title="Summary (${count} plugin(s)"
+  [[ ${dry_run} == true ]] && title+=", dry run: nothing was changed"
+  echo
+  echo "${title}):"
+  for ((i = 0; i < count; i++)); do
+    printf '  %-14s %-26s %s\n' "${results[i]}" "${names[i]}" "${details[i]}"
+    if [[ ${results[i]} == failed ]]; then
+      failures=$((failures + 1))
+      continue
+    fi
+    while IFS= read -r missing; do
+      [[ -n ${missing} ]] && warnings+=("${names[i]}: required secret ${missing} is not set in ${SECRETS_FILE}")
+    done < <(missing_required_secrets "${sources[i]}/${names[i]}.toml")
+  done
+  if ((${#warnings[@]} > 0)); then
+    echo
+    echo "Warnings (add each secret, then restart ${SERVICE}; see RUNNER.md):"
+    printf '  %s\n' "${warnings[@]}"
+  fi
+  ((failures == 0)) || exit 1
 }
 
 [[ ${EUID} -eq 0 ]] || die "run as root (for example: sudo slickchook-plugin ...)"
@@ -294,6 +723,10 @@ case ${1:-} in
     done
     [[ ${#positional[@]} -ge 1 && ${#positional[@]} -le 2 ]] || { usage; exit 2; }
     install_plugin "${force_rebuild}" "${positional[0]}" "${positional[1]:-}"
+    ;;
+  install-many)
+    shift
+    install_many "$@"
     ;;
   remove)
     [[ $# -eq 2 ]] || { usage; exit 2; }

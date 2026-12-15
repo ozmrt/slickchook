@@ -35,10 +35,10 @@ for any assessed target environment.
 - [ ] Add plugin smoke tests for image entrypoints and required files.
 - [ ] Redact secrets from inputs, logs, database records, and artifacts.
 - [ ] Preserve least privilege for the MCP service and runner.
-- [ ] Add a bulk plugin install script (for example `slickchook-plugin
-  install-all`, or `install` taking several directories or a list file),
-  since each plugin is installed one at a time today and the bundled set
-  (58 plugins) is larger than a typical live set. It should:
+- [x] Add a bulk plugin install script: `slickchook-plugin install-many`
+  (PLUGINS.md, "Installing many plugins at once"), since each plugin was
+  installed one at a time and the bundled set (58 plugins) is larger than
+  a typical live set. It:
   - Install all bundled plugins, a named list, or a list file.
   - Pull or build each image and run the existing presence check before
     enabling it.

@@ -298,6 +298,56 @@ The installer verifies that the declared image is present. If it is missing,
 installation stops and prints the exact `docker pull` or `docker build` command
 needed to provide it.
 
+Before the service is touched, every install runs the service's own plugin
+loader on the plugin tree as it would be afterwards. So a plugin that would
+stop the service from starting is rejected with nothing changed: for
+example an invalid manifest, or a manifest `name` that another installed
+plugin already uses. After activating, the installer waits for the service
+to report it is serving, not just for systemd to show it active. If the
+service doesn't come up, the installer rolls the change back.
+
+### Installing many plugins at once
+
+`install-many` installs several plugins with a single service restart:
+
+```bash
+sudo slickchook-plugin install-many --dry-run --all   # what would change
+sudo slickchook-plugin install-many --all             # every bundled plugin
+sudo slickchook-plugin install-many nmap httpx testssl
+sudo slickchook-plugin install-many --list /path/to/plugins.txt
+```
+
+- **Selecting plugins:**
+  - A plugin given by name is read from `--from` (default
+    `/usr/share/slickchook/plugins`, the copy the `.deb` ships). A path to a
+    plugin directory works too.
+  - `--all` selects every plugin there except the `example` template.
+  - `--list` reads one plugin per line; blank lines and `#` comments are
+    ignored.
+- **Preparing:**
+  - Each plugin is checked as above and its image built, or pulled if
+    missing. Unlike `install`, which stops and prints the pull command,
+    `install-many` pulls a missing upstream image itself. An image that is
+    already present is left as it is.
+  - A plugin whose files and image are unchanged is skipped, unless
+    `--force-rebuild` is given.
+  - A plugin that fails is reported and the others carry on. Each
+    plugin's build output goes to `/var/log/slickchook-plugin/<run>/<name>.log`.
+- **Activating:**
+  - The prepared plugins are activated together, with one restart.
+  - If the service then doesn't start, all of them are rolled back and
+    activated one at a time, so only the plugin that breaks startup is
+    rejected. Its package is kept under
+    `/var/backups/slickchook/plugin-packages/` for inspection.
+- **Reporting:**
+  - The run ends with a per-plugin summary: `installed`, `updated`,
+    `unchanged` or `failed`, with the reason.
+  - It also warns about each required secret that isn't set in
+    `/etc/slickchook/plugin-secrets.env`.
+  - The exit status is 1 if any plugin failed.
+- **`--dry-run`** reports the plan, including which images would be built
+  or pulled, and changes nothing.
+
 For plugins that include a `Dockerfile`, review it first. The plugin installer
 builds the image automatically, but only when the package contains a Dockerfile
 and the manifest declares the required local image name:

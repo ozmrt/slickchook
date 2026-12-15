@@ -607,6 +607,32 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    // For slickchook-plugin: load a plugin tree exactly as startup does and
+    // fail if the service would refuse it. Prints the plugin names.
+    if std::env::args().nth(1).as_deref() == Some("--check-plugins") {
+        let path = std::env::args()
+            .nth(2)
+            .ok_or_else(|| anyhow::anyhow!("--check-plugins requires a plugins directory"))?;
+        for name in slickchook::plugin_manager::check_plugins_dir(std::path::Path::new(&path))? {
+            println!("{name}");
+        }
+        return Ok(());
+    }
+
+    // For slickchook-plugin: the secrets a manifest declares, one
+    // `env_var<0x1F>required` line each, parsed and validated by the same
+    // load_manifest() the service uses.
+    if std::env::args().nth(1).as_deref() == Some("--print-secrets") {
+        let path = std::env::args()
+            .nth(2)
+            .ok_or_else(|| anyhow::anyhow!("--print-secrets requires a manifest path"))?;
+        let manifest = slickchook::plugin_manager::load_manifest(std::path::Path::new(&path))?;
+        for secret in &manifest.secrets {
+            println!("{}\x1f{}", secret.env_var, secret.required);
+        }
+        return Ok(());
+    }
+
     tracing_subscriber::fmt::init();
 
     let config = load_config()?;

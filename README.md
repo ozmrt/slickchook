@@ -191,6 +191,12 @@ test, gated on `TEST_POSTGRES_TLS_URL` (a TLS-enabled PostgreSQL instance),
 untrusted certificates are rejected); all three must be set together for
 that test to run.
 
+`scripts/test-slickchook-plugin.sh` tests the `slickchook-plugin` installer
+without root, Docker or systemd. It runs a copy of the script against a
+temporary directory with stubbed `docker` and `systemctl`, and the stub
+service loads plugins with the real binary's loader. Run it for any change
+to the installer.
+
 ## License
 
 Slickchook itself is licensed under the

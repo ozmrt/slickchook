@@ -842,6 +842,17 @@ struct RunRecord<'a> {
     finished_at: Option<&'a str>,
 }
 
+/// Loads every plugin under `plugins_dir` exactly as the service does at
+/// startup (each manifest parsed and validated, names unique) and returns
+/// their names, sorted. `slickchook-plugin` runs this on a candidate plugin
+/// tree before activating it, so a plugin that would stop the service from
+/// starting is rejected without touching the running service.
+pub fn check_plugins_dir(plugins_dir: &Path) -> Result<Vec<String>> {
+    let mut names: Vec<String> = scan_plugins(plugins_dir)?.into_keys().collect();
+    names.sort();
+    Ok(names)
+}
+
 fn scan_plugins(plugins_dir: &Path) -> Result<HashMap<String, Plugin>> {
     let mut plugins = HashMap::new();
 
@@ -1605,6 +1616,40 @@ mod tests {
     /// A target-controlled line in plugin output must not become its own
     /// journal entry: the Debug form `journal_preview` is logged with has no
     /// raw newline or carriage return, and long output is capped.
+    /// The installer's pre-activation check must reject exactly what would
+    /// stop the service starting: an unparsable manifest, or two plugin
+    /// directories declaring the same name.
+    #[test]
+    fn check_plugins_dir_accepts_valid_trees_and_rejects_what_startup_would() {
+        let root = std::env::temp_dir().join(format!("check-plugins-{}", uuid::Uuid::new_v4()));
+        let write = |dir: &str, file: &str, body: &str| {
+            fs::create_dir_all(root.join(dir)).unwrap();
+            fs::write(root.join(dir).join(file), body).unwrap();
+        };
+        let manifest = |name: &str| {
+            format!(
+                "name = \"{name}\"\ncontainer = \"example/tool:latest\"\ndescription = \"Test plugin.\"\n"
+            )
+        };
+        write("alpha", "alpha.toml", &manifest("alpha"));
+        write("beta", "beta.toml", &manifest("beta"));
+        assert_eq!(check_plugins_dir(&root).unwrap(), vec!["alpha", "beta"]);
+
+        write("gamma", "gamma.toml", &manifest("alpha"));
+        let error = format!("{:#}", check_plugins_dir(&root).unwrap_err());
+        assert!(error.contains("duplicate plugin name `alpha`"), "{error}");
+        fs::remove_dir_all(root.join("gamma")).unwrap();
+
+        write(
+            "broken",
+            "broken.toml",
+            "name = \"broken\"\nthis is not toml\n",
+        );
+        let error = format!("{:#}", check_plugins_dir(&root).unwrap_err());
+        assert!(error.contains("failed to parse plugin manifest"), "{error}");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn journal_preview_escapes_and_caps_untrusted_output() {
         let hostile =
