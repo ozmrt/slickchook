@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Runs on: the server VM (or anywhere that can reach its PostgreSQL), from a
+# checkout. Not shipped in the .deb.
 # Applies pending schema migrations from migrations/postgres/ to DATABASE_URL,
 # the same way the service does at startup (src/storage.rs, init_schema):
 # each NNN_*.sql file is applied once, recorded by version NNN in

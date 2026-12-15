@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Runs on: the development machine, as an ordinary user. Needs no root,
+# Docker or systemd, so it never touches a real installation.
 # Exercises scripts/slickchook-plugin without root, Docker or systemd: runs a
 # copy of it with its system paths moved under a temporary directory and
 # docker/systemctl/journalctl/chown/install replaced by stubs. The stub

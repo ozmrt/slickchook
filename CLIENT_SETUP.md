@@ -105,10 +105,18 @@ doesn't time out at the proxy. For anything longer than about a minute,
 later session, including after a reconnect - though not across a
 restart of the `slickchook` service, which clears in-memory job state.
 
-To sanity-check the endpoint independent of any particular client, using
-the pinned certificate from section 2:
+To sanity-check the endpoint independent of any particular client, run
+the repository's test client **in the client container**, using the
+pinned certificate from section 2. The container needs `bash`, `curl` and
+`jq`, plus three files copied from the repository's `scripts/` directory
+into one directory: `mcp-client.sh`, `test-mcp-live.sh` and
+`test-mcp-async.sh` (the test scripts source `mcp-client.sh` from their
+own directory). No other script is needed on the client; the rest run on
+the server VM or the build machine (see the README's "Scripts and where
+they run").
 
 ```bash
+# In the client container:
 MCP_URL=https://slickchook:8443/mcp \
 MCP_CURL_OPTS="--cacert ./slickchook.crt --resolve slickchook:8443:<server-ip>" \
   scripts/test-mcp-live.sh --human

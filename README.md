@@ -197,6 +197,30 @@ temporary directory with stubbed `docker` and `systemctl`, and the stub
 service loads plugins with the real binary's loader. Run it for any change
 to the installer.
 
+## Scripts and where they run
+
+A deployment has two separate hosts: the **server VM** (Ubuntu Server,
+running Slickchook, Caddy, PostgreSQL and Docker) and the **client
+container** (the AI agent, which reaches the server only over TLS on
+Caddy's port). The scripts are built on a **build machine**, which can be
+the server VM itself. See [`ARCHITECTURE.md`](ARCHITECTURE.md) for the
+full picture.
+
+| Script | Runs on | As | Purpose |
+| --- | --- | --- | --- |
+| `scripts/slickchook-plugin` | Server VM | root | Installs, updates, lists and removes plugins. Shipped in the `.deb` as `/usr/local/sbin/slickchook-plugin`; the only script installed on any host. |
+| `scripts/build-deb.sh` | Build machine | user | Packages release binaries, plugins, migrations, docs and the unit into `dist/slickchook_<version>_<arch>.deb`, which is then installed on the server VM. |
+| `scripts/install-ubuntu.sh` | Server VM | root | Development alternative to the `.deb`: installs the core from a checkout (see [`RUNNER.md`](RUNNER.md)). |
+| `scripts/migrate-postgres.sh` | Server VM | user with a `DATABASE_URL` | Applies pending schema migrations with a different role than the service's. The service also migrates itself at startup. |
+| `scripts/mcp-client.sh` | Client container | user | Bash MCP client helpers (`curl`, `jq`), sourced by the two scripts below; not run directly. |
+| `scripts/test-mcp-live.sh` | Client container | user | Checks the connection end to end through Caddy: `initialize`, `tools/list`, `list_plugins`, and optional `run_plugin` calls (see [`CLIENT_SETUP.md`](CLIENT_SETUP.md)). Also usable on the server VM, through Caddy on loopback. |
+| `scripts/test-mcp-async.sh` | Client container | user | Starts one plugin with `start_plugin` and polls `plugin_status` until it ends. Also usable on the server VM. |
+| `scripts/test-slickchook-plugin.sh` | Build machine | user | Tests `slickchook-plugin` without root, Docker or systemd. |
+
+Only `slickchook-plugin` ships in the `.deb`. The client container doesn't
+need a checkout: copy `mcp-client.sh` and the `test-mcp-*.sh` scripts into
+one directory there.
+
 ## License
 
 Slickchook itself is licensed under the

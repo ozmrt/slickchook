@@ -1,5 +1,8 @@
 # Minimal MCP Streamable HTTP client helpers for the test-mcp-*.sh scripts.
 # Source this file; it is not meant to be executed directly.
+# Runs on: the client container (and the server VM for loopback checks).
+# Needs bash, curl, jq and coreutils; copy it alongside the test-mcp-*.sh
+# scripts, which source it from their own directory.
 #
 #   MCP_URL        endpoint (default http://127.0.0.1:8080/mcp)
 #   MCP_CURL_OPTS  extra curl options, whitespace-separated, e.g. to go

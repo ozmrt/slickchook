@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Runs on: the server VM, as root, from a checkout with release binaries
+# built. Development alternative to the .deb (see RUNNER.md).
 set -euo pipefail
 
 readonly SERVICE_USER="slickchook"
