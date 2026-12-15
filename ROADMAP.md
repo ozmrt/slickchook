@@ -1,6 +1,6 @@
 # Slickchook roadmap
 
-Updated: 2026-12-14
+Updated: 2026-12-15
 
 This roadmap covers Slickchook server, runner, plugin, persistence, security,
 and deployment capabilities only. It does not contain findings or work items
@@ -35,6 +35,39 @@ for any assessed target environment.
 - [ ] Add plugin smoke tests for image entrypoints and required files.
 - [ ] Redact secrets from inputs, logs, database records, and artifacts.
 - [ ] Preserve least privilege for the MCP service and runner.
+- [ ] Split the database role, so the service can no longer change its
+  schema or erase its own records. Today the service connects as
+  `slickchook`, which owns `slickchook_db`, only so that it can run
+  migrations at startup. A compromised service can therefore delete or
+  rewrite past rows in `mcp_tool_calls` and `plugin_runs`, drop or alter
+  tables, or add triggers that change future rows.
+  - A new `slickchook_owner` role, which cannot log in, owns the schema
+    and every table.
+  - The service role keeps only `SELECT` and `INSERT`, plus `UPDATE` on
+    the specific columns it needs to finish a row (such as a run's or
+    audit row's status and completion time). It gets no `DELETE`,
+    `TRUNCATE` or DDL. Default privileges give tables created by future
+    migrations the same grants.
+  - Migrations move to install time: a `slickchook migrate` subcommand,
+    reusing `apply_migrations` in `src/storage.rs`, which `postinst` runs
+    as the owner over the local socket on every install and upgrade. At
+    startup the service only checks that the schema is at the version it
+    expects, and refuses to start with a clear error if not.
+    `scripts/migrate-postgres.sh` is then removed, leaving the Rust code
+    as the only migration path.
+  - Existing installations convert once on upgrade: create the owner
+    role, transfer the database and its tables to it, and apply the
+    grants.
+  - Deleting old audit rows, for retention (SC-025), becomes an
+    owner-only administrative task.
+  - Tests connect as the service role and confirm that `DELETE` from
+    `mcp_tool_calls`, `DROP TABLE`, `ALTER TABLE` and `UPDATE` of a
+    column it wasn't granted all fail, and that the service refuses to
+    start against an older schema. A new SC entry records the change.
+  - Limits: a compromised service can still read everything, insert
+    false rows and stop recording from then on; this protects records
+    already written. The journal, which the service user can't delete,
+    stays a second copy of every tool call until it rotates.
 - [x] Add a bulk plugin install script: `slickchook-plugin install-many`
   (PLUGINS.md, "Installing many plugins at once"), since each plugin was
   installed one at a time and the bundled set (58 plugins) is larger than
