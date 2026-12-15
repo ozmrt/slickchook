@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Runs on: the client container, to check its connection through Caddy (see
+# CLIENT_SETUP.md); also usable on the server VM via --resolve to 127.0.0.1.
 # Runs initialize, tools/list, list_plugins, then one run_plugin call per
 # argument against a live Slickchook MCP endpoint, printing every response.
 #   scripts/test-mcp-live.sh [--human] '{"plugin":"...","input":{...}}' ...

@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Runs on: the build machine (a checkout with the Rust toolchain; can be the
+# server VM itself), as an ordinary user. The .deb it writes to dist/ is
+# installed on the server VM.
 set -euo pipefail
 
 # Build a native Debian package from an already-built Slickchook release.
