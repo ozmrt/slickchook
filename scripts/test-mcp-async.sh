@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Runs on: the client container (or the server VM, like test-mcp-live.sh).
 # Starts one plugin via start_plugin and polls plugin_status until it ends.
 #   scripts/test-mcp-async.sh '{"plugin":"...","input":{...}}'
 # See scripts/mcp-client.sh for MCP_URL / MCP_CURL_OPTS. Set
