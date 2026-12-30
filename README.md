@@ -221,6 +221,11 @@ Only `slickchook-plugin` ships in the `.deb`. The client container doesn't
 need a checkout: copy `mcp-client.sh` and the `test-mcp-*.sh` scripts into
 one directory there.
 
+## Acknowledgments
+
+* Thanks to Aura Information Security for supporting with time to build the initial prototype.
+* Special thanks to everyone who contributed to the early testing.
+
 ## License
 
 Slickchook itself is licensed under the
